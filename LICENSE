@@ -1,0 +1,21 @@
+Zynu-Codex License
+Copyright (c) 2026 Zynu. All rights reserved.
+
+This software and its documentation (the "Software") are provided by Zynu for
+use only.
+
+Permission is granted to install and use the Software for personal or internal
+business purposes. You may not redistribute, sublicense, or sell the Software,
+or any modified version of it, without written permission from Zynu.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Zynu-Codex is an independent wrapper. It is not affiliated with, endorsed by, or
+sponsored by OpenAI. "Codex" and "OpenAI" are trademarks of their respective
+owners. Zynu-Codex contains no OpenAI code; it invokes a separately installed
+Codex CLI.

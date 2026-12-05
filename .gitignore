@@ -1,0 +1,12 @@
+# Provider keys are never tracked. The wrapper caches them under
+# ~/.local/share/zynu-codex (mode 600), outside the repo, and install.sh never
+# writes a secret into the checkout.
+*.key
+api-keys.env
+.env
+
+# Test and editor debris.
+tests/tmp/
+*.orig
+*.rej
+.DS_Store

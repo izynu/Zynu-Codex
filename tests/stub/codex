@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# A stand-in for the codex binary. Records its argv and exits 0, so a test can
+# assert exactly what zynu-codex handed it without starting a real session.
+#
+#   STUB_ARGS_FILE   where to write one argument per line
+#   STUB_STDIN_FILE  where to keep stdin, if the caller pipes something
+set -uo pipefail
+
+if [[ -n "${STUB_ARGS_FILE:-}" ]]; then
+  : >"$STUB_ARGS_FILE"
+  for a in "$@"; do
+    printf '%s\n' "$a" >>"$STUB_ARGS_FILE"
+  done
+fi
+
+if [[ -n "${STUB_STDIN_FILE:-}" ]]; then
+  cat >"$STUB_STDIN_FILE" 2>/dev/null || true
+fi
+
+exit "${STUB_EXIT:-0}"

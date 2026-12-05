@@ -1,0 +1,1337 @@
+#!/usr/bin/env bash
+# zynu-codex - run OpenAI Codex against any provider.
+#
+# Codex speaks the **OpenAI Responses API** (POST /v1/responses) and nothing
+# else. That is a different wire from Claude Code's Anthropic Messages, which is
+# why Zynu-Claude's translation proxy does not carry over. What does carry over
+# is everything around it: one provider menu, one key per provider, a model
+# picker built from the provider's own catalogue, and a session that is scoped to
+# this process only.
+#
+# Unlike zynu-claude, no proxy is started. Codex takes a provider as first-class
+# configuration, so the wrapper passes the whole route on the command line as
+# `-c key=value` overrides and then hands over. Nothing is written to
+# ~/.codex/config.toml, nothing is exported globally, and the `codex` you run in
+# another terminal is untouched.
+#
+# Every argument is forwarded verbatim after the routing flags. `zynu-codex
+# exec "..."`, `zynu-codex mcp list`, `zynu-codex resume`, `zynu-codex review`
+# and every other Codex flag/subcommand behave exactly as Codex's own.
+#
+# What a run does:
+#
+#   1. takes a key from the environment, the key cache, or a prompt
+#   2. validates it against the provider's own /models route
+#   3. fetches the catalogue and keeps the models that can drive Codex
+#   4. lets the user pick a model, showing price and context window
+#   5. writes the catalogue as a Codex model catalog, so Codex stops guessing
+#      metadata it does not know
+#   6. composes `-c` routing overrides and execs codex with them
+#
+#   ZYNU_CODEX_PROVIDER           provider to use; skips the menu
+#   ZYNU_CODEX_API_KEY            key to use; skips the prompt and the cache
+#   ZYNU_CODEX_MODEL              model id to use; skips the picker
+#   ZYNU_CODEX_BASE_URL           API root (default depends on the provider)
+#   ZYNU_CODEX_BIN                codex binary (default: `codex` on PATH)
+#   ZYNU_CODEX_STATE_DIR          key cache, last pick, catalogs and overlays
+#   ZYNU_CODEX_HOME               CODEX_HOME for this session (default: unset,
+#                                 so Codex uses ~/.codex as usual)
+#   ZYNU_CODEX_NO_UPDATE=1        never auto-update
+#   ZYNU_CODEX_NO_CATALOG=1       do not hand Codex a generated model catalog
+#   ZYNU_CODEX_FREE_ONLY=1        only offer models priced $0 in and $0 out
+#   ZYNU_CODEX_REACHABLE=1        only offer models this key can actually use
+#   ZYNU_CODEX_REACHABLE_REFRESH=1  re-probe instead of using that cache
+
+set -euo pipefail
+
+# Self-locating, so a symlinked or relocated install still finds its siblings.
+# Resolved without `readlink -f`: that flag is GNU-only and this package claims
+# macOS support.
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+# --- providers ---------------------------------------------------------------
+#
+# Codex only speaks the Responses API, so "which providers work here" is a
+# question about that one route. Every provider below answered a real
+# POST /v1/responses request (401 with a bogus key, not 404), measured
+# 2026-12-05. Numes and NVIDIA serve /chat/completions only and answer 404 on
+# /responses, so they are deliberately absent: a menu entry that fails on the
+# first turn is worse than no menu entry. Use zynu-claude for those two.
+#
+#   openrouter   native Responses, Anthropic surface too; huge catalogue
+#   tokenharbor  native; tiny catalogue, `:free` ids
+#   coarena      native; priced catalogue, no free ids
+#   kenari       native
+#   crowllm      native
+#   logfare      native
+#   groq         native Responses under /openai/v1; strictest schema
+#
+# The Responses *route* existing is not the same as a model driving Codex. A
+# model has to emit Responses-format tool calls (function_call items) or the
+# session can talk but not act. That is what ZYNU_CODEX_REACHABLE probes.
+PROVIDERS_ALL=(openrouter tokenharbor coarena kenari crowllm logfare groq)
+
+OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
+TOKENHARBOR_BASE_URL="https://tokenharbor.ai/v1"
+COARENA_BASE_URL="https://coarena.ai/api/v1"
+KENARI_BASE_URL="https://kenari.id/v1"
+CROWLLM_BASE_URL="https://crowllm.com/v1"
+LOGFARE_BASE_URL="https://logfare.ai/v1"
+GROQ_BASE_URL="https://api.groq.com/openai/v1"
+
+DEFAULT_MODEL_OPENROUTER="anthropic/inclusionai/ling-3.2-flash:free[1m]"
+DEFAULT_MODEL_TOKENHARBOR="mimo-v2.5:free"
+DEFAULT_MODEL_COARENA="gpt-6-luna"
+DEFAULT_MODEL_KENARI="beam-1-0:free"
+DEFAULT_MODEL_CROWLLM="qwen-3.8-27b:free"
+DEFAULT_MODEL_LOGFARE="openai/gpt-6-luna"
+DEFAULT_MODEL_GROQ="openai/gpt-oss-120b"
+
+provider_label() {
+  case "${1:-openrouter}" in
+    openrouter)  printf 'OpenRouter' ;;
+    tokenharbor) printf 'TokenHarbor' ;;
+    coarena)     printf 'Coarena' ;;
+    kenari)      printf 'Kenari' ;;
+    crowllm)     printf 'Crowllm' ;;
+    logfare)     printf 'Logfare' ;;
+    groq)        printf 'Groq' ;;
+    *)           printf '%s' "$1" ;;
+  esac
+}
+
+provider_base_url() {
+  case "${1:-openrouter}" in
+    tokenharbor) printf '%s' "$TOKENHARBOR_BASE_URL" ;;
+    coarena)     printf '%s' "$COARENA_BASE_URL" ;;
+    kenari)      printf '%s' "$KENARI_BASE_URL" ;;
+    crowllm)     printf '%s' "$CROWLLM_BASE_URL" ;;
+    logfare)     printf '%s' "$LOGFARE_BASE_URL" ;;
+    groq)        printf '%s' "$GROQ_BASE_URL" ;;
+    *)           printf '%s' "$OPENROUTER_BASE_URL" ;;
+  esac
+}
+
+provider_default_model() {
+  case "${1:-openrouter}" in
+    tokenharbor) printf '%s' "$DEFAULT_MODEL_TOKENHARBOR" ;;
+    coarena)     printf '%s' "$DEFAULT_MODEL_COARENA" ;;
+    kenari)      printf '%s' "$DEFAULT_MODEL_KENARI" ;;
+    crowllm)     printf '%s' "$DEFAULT_MODEL_CROWLLM" ;;
+    logfare)     printf '%s' "$DEFAULT_MODEL_LOGFARE" ;;
+    groq)        printf '%s' "$DEFAULT_MODEL_GROQ" ;;
+    *)           printf '%s' "$DEFAULT_MODEL_OPENROUTER" ;;
+  esac
+}
+
+provider_key_var() {
+  case "${1:-openrouter}" in
+    tokenharbor) printf 'TOKENHARBOR_API_KEY' ;;
+    coarena)     printf 'COARENA_API_KEY' ;;
+    kenari)      printf 'KENARI_API_KEY' ;;
+    crowllm)     printf 'CROWLLM_API_KEY' ;;
+    logfare)     printf 'LOGFARE_API_KEY' ;;
+    groq)        printf 'GROQ_API_KEY' ;;
+    *)           printf 'OPENROUTER_API_KEY' ;;
+  esac
+}
+
+provider_keys_url() {
+  case "${1:-${PROVIDER:-openrouter}}" in
+    tokenharbor) printf 'https://tokenharbor.ai' ;;
+    coarena)     printf 'https://coarena.ai' ;;
+    kenari)      printf 'https://kenari.id' ;;
+    crowllm)     printf 'https://crowllm.com' ;;
+    logfare)     printf 'https://logfare.ai/dashboard' ;;
+    groq)        printf 'https://console.groq.com/keys' ;;
+    *)           printf 'https://openrouter.ai/keys' ;;
+  esac
+}
+
+# Which provider issues a key of this shape. Only used as a hint when nothing
+# else names the provider: an explicit ZYNU_CODEX_PROVIDER always wins.
+provider_from_key() {
+  case "${1:-}" in
+    sk-or-*) printf 'openrouter' ;;
+    thk_*)   printf 'tokenharbor' ;;
+    coa_*)   printf 'coarena' ;;
+    kn-*)    printf 'kenari' ;;
+    lfu_*)   printf 'logfare' ;;
+    gsk_*)   printf 'groq' ;;
+    *)       printf '' ;;
+  esac
+}
+
+PROVIDER_DEFAULT="openrouter"
+
+provider_is_known() {
+  local p
+  for p in "${PROVIDERS_ALL[@]}"; do
+    [[ "$p" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+# --- state -------------------------------------------------------------------
+
+STATE_DIR="${ZYNU_CODEX_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zynu-codex}"
+LAST_MODEL_FILE="$STATE_DIR/last-model"
+PROVIDER_FILE="$STATE_DIR/provider"
+FREE_ONLY_FILE="$STATE_DIR/free-only"
+CATALOG_FILE="$STATE_DIR/catalog-${PROVIDER:-openrouter}.json"
+INSTRUCTIONS_FILE="$_self_dir/zynu-codex-instructions.md"
+
+# Free-only is ON unless something says otherwise; the stored file only has to
+# contain "0" to matter, so a saved "off" survives the next launch.
+if [[ -z "${ZYNU_CODEX_FREE_ONLY:-}" ]]; then
+  _stored_fo=""
+  [[ -r "$FREE_ONLY_FILE" ]] && _stored_fo="$(tr -d ' \t\r\n' <"$FREE_ONLY_FILE" 2>/dev/null || true)"
+  case "$_stored_fo" in
+    0) ZYNU_CODEX_FREE_ONLY=0 ;;
+    *) ZYNU_CODEX_FREE_ONLY=1 ;;
+  esac
+fi
+
+# --- presentation ------------------------------------------------------------
+#
+# Lanthorn's "zynu" palette in 256-colour form, matching zynu-claude and the
+# installer: pink 212, violet 141, dim 244, mint 114 for free. Suppressed when
+# either stream is not a terminal, on NO_COLOR, and on TERM=dumb, so
+# `zynu-codex exec ... --json | jq` stays parseable and the test harness reads
+# plain text.
+ZYNU_PRODUCT="Zynu-Codex"
+if [[ -t 1 && -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+  _c_b=$'\033[1m'
+  _c_d=$'\033[38;5;244m'
+  _c_h=$'\033[1;38;5;212m'
+  _c_p=$'\033[38;5;212m'
+  _c_v=$'\033[38;5;141m'
+  _c_n=$'\033[38;5;141m'
+  _c_g=$'\033[38;5;114m'
+  _c_y=$'\033[38;5;222m'
+  _c_r=$'\033[38;5;203m'
+  _c_x=$'\033[0m'
+else
+  _c_b=""; _c_d=""; _c_h=""; _c_p=""; _c_v=""
+  _c_n=""; _c_g=""; _c_y=""; _c_r=""; _c_x=""
+fi
+
+# All diagnostics go to stderr: `zynu-codex exec "x" --json 2>/dev/null | jq`
+# must stay parseable, and no menu may pollute stdout.
+die()  { printf '%s[zynu-codex]%s %s\n' "$_c_r" "$_c_x" "$*" >&2; exit 2; }
+warn() { printf '%s[zynu-codex]%s %s\n' "$_c_y" "$_c_x" "$*" >&2; }
+info() { printf '%s[zynu-codex]%s %s\n' "$_c_v" "$_c_x" "$*" >&2; }
+
+menu_mark() { [[ "${1:-0}" == "1" ]] && printf '%s✦%s ' "$_c_p" "$_c_x" || printf '  '; }
+
+hr() {
+  local width="${1:-64}" line="" i
+  for ((i = 0; i < width; i++)); do line+="─"; done
+  printf '%s%s%s\n' "$_c_d" "$line" "$_c_x" >&2
+}
+
+# printf pads in bytes, so every measurement here is in bytes too. Every
+# catalogue in use is ASCII, which keeps the two the same unit.
+disp_len() {
+  local LC_ALL=C
+  printf '%s' "${#1}"
+}
+
+menu_fit() {
+  local s="$1" max="${2:-0}"
+  local marker='...' marker_width=3
+  (( max > 0 )) || { printf '%s' "$s"; return 0; }
+  (( $(disp_len "$s") <= max )) && { printf '%s' "$s"; return 0; }
+  (( max < marker_width )) && return 0
+  printf '%s%s' "${s:0:$((max - marker_width))}" "$marker"
+}
+
+menu_pad() {
+  local s="$1" width="${2:-0}" align="${3:-l}" n
+  n="$(disp_len "$s")"
+  (( n >= width )) && { printf '%s' "$s"; return 0; }
+  if [[ "$align" == "r" ]]; then
+    printf '%*s%s' "$((width - n))" "" "$s"
+  else
+    printf '%s%*s' "$s" "$((width - n))" ""
+  fi
+}
+
+menu_cell() {
+  local s
+  s="$(menu_fit "$1" "${2:-0}")"
+  menu_pad "$s" "${2:-0}" "${3:-l}"
+}
+
+menu_head() {
+  local title="$1" sub="${2:-}"
+  printf '\n' >&2
+  hr
+  printf '  %s✿%s  %s%s%s  %s·%s  %s%s%s\n' \
+    "$_c_p" "$_c_x" "$_c_v" "$ZYNU_PRODUCT" "$_c_x" \
+    "$_c_d" "$_c_x" "$_c_h" "$title" "$_c_x" >&2
+  [[ -n "$sub" ]] && printf '  %s%s%s\n' "$_c_d" "$sub" "$_c_x" >&2
+  hr
+}
+
+menu_hint() {
+  printf '  %s❀%s %s%s%s\n' "$_c_p" "$_c_x" "$_c_d" "$1" "$_c_x" >&2
+}
+
+# --- the terminal ------------------------------------------------------------
+#
+# Prompts go through /dev/tty rather than stdin, so `zynu-codex exec "x" < file`
+# still asks on the terminal the user is looking at. Opening it also tells us
+# whether there is a terminal, which decides whether a missing answer is a
+# prompt or a hard error.
+
+_tty_open=0
+open_tty() {
+  (( _tty_open )) && return 0
+  if { exec 3</dev/tty; } 2>/dev/null; then
+    _tty_open=1
+    return 0
+  fi
+  return 1
+}
+
+close_tty() {
+  (( _tty_open )) || return 0
+  exec 3<&-
+  _tty_open=0
+}
+
+sanitize() {
+  printf '%s' "$1" | tr -d ' \t\r\n'
+}
+
+# --- preconditions -----------------------------------------------------------
+
+CODEX_BIN="${ZYNU_CODEX_BIN:-$(command -v codex || true)}"
+
+[[ -n "$CODEX_BIN" ]] \
+  || die "codex not found on PATH. Install it (npm i -g @openai/codex), or set
+       ZYNU_CODEX_BIN."
+
+[[ -x "$CODEX_BIN" ]] \
+  || die "codex is not executable: $CODEX_BIN"
+
+command -v curl >/dev/null 2>&1 \
+  || die "curl is required to reach a provider, and it is not on PATH."
+
+PYTHON="${ZYNU_CODEX_PYTHON:-$(command -v python3 || true)}"
+[[ -n "$PYTHON" ]] \
+  || die "python3 is required to read provider catalogues and write the model
+       catalog. Install Python 3.8+, or set ZYNU_CODEX_PYTHON."
+"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' \
+  2>/dev/null \
+  || die "Python 3.8+ is required: $PYTHON"
+
+# --- the API key -------------------------------------------------------------
+
+# The keys file holds one export per provider, shared with zynu-claude so a user
+# who already pasted a key there does not paste it twice. Mode 600, outside the
+# repo.
+for _keys in "${ZYNU_CODEX_KEYS_FILE:-}" \
+             "$HOME/.config/zynu-codex/api-keys.env" \
+             "$HOME/.config/zynu-claude/api-keys.env"; do
+  [[ -n "$_keys" && -r "$_keys" ]] || continue
+  # shellcheck disable=SC1090
+  . "$_keys" 2>/dev/null || true
+done
+
+API_KEY_FROM_ENV="$(sanitize "${ZYNU_CODEX_API_KEY:-}")"
+
+# --- provider selection ------------------------------------------------------
+
+PROVIDER="${ZYNU_CODEX_PROVIDER:-}"
+BASE_URL_EXPLICIT="${ZYNU_CODEX_BASE_URL:-}"
+
+# Signals that the user is not choosing, so there is nothing to return to.
+can_show_menu() {
+  [[ -z "${ZYNU_CODEX_PROVIDER:-}" ]] || return 1
+  [[ -z "$PROVIDER" ]] || return 1
+  [[ -z "$BASE_URL_EXPLICIT" ]] || return 1
+  [[ -z "${ZYNU_CODEX_API_KEY:-}" ]] || return 1
+  [[ -z "${ZYNU_CODEX_NO_PROVIDER_PICKER:-}" ]] || return 1
+  open_tty
+}
+
+quit_menu() {
+  printf '\n' >&2
+  info "no provider selected; nothing started."
+  close_tty 2>/dev/null || true
+  exit 0
+}
+
+reset_remembered_state() {
+  rm -f -- "$LAST_MODEL_FILE" "$PROVIDER_FILE" "$FREE_ONLY_FILE" 2>/dev/null || true
+  rm -f -- "$STATE_DIR"/reachable-* "$STATE_DIR"/catalog-*.json 2>/dev/null || true
+  info "forgot the remembered provider, model and free-only setting (keys kept)."
+}
+
+remember_provider() {
+  [[ -n "$PROVIDER" ]] || return 0
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$PROVIDER" >"$PROVIDER_FILE" 2>/dev/null || true
+}
+
+choose_provider() {
+  if [[ -n "$PROVIDER" ]]; then
+    if ! provider_is_known "$PROVIDER"; then
+      die "unknown ZYNU_CODEX_PROVIDER: $PROVIDER.
+       Known providers: ${PROVIDERS_ALL[*]}
+       Numes and NVIDIA are not routed here: they serve /chat/completions but
+       not /v1/responses, which is the only wire Codex speaks. Use zynu-claude
+       for those."
+    fi
+    return 0
+  fi
+
+  # A base URL whose host names a provider pins it without asking.
+  case "$BASE_URL_EXPLICIT" in
+    *openrouter*) PROVIDER=openrouter;  return 0 ;;
+    *tokenharbor*) PROVIDER=tokenharbor; return 0 ;;
+    *coarena*)    PROVIDER=coarena;     return 0 ;;
+    *kenari*)     PROVIDER=kenari;      return 0 ;;
+    *crowllm*)    PROVIDER=crowllm;     return 0 ;;
+    *logfare*)    PROVIDER=logfare;     return 0 ;;
+    *api.groq.com*) PROVIDER=groq;      return 0 ;;
+  esac
+
+  # A key whose shape only one provider issues.
+  local hinted
+  hinted="$(provider_from_key "$API_KEY_FROM_ENV")"
+  if [[ -n "$hinted" ]]; then PROVIDER="$hinted"; return 0; fi
+
+  local remembered=""
+  if [[ -r "$PROVIDER_FILE" ]]; then
+    remembered="$(sanitize "$(cat "$PROVIDER_FILE" 2>/dev/null || true)")"
+  fi
+  provider_is_known "$remembered" || remembered="$PROVIDER_DEFAULT"
+
+  if ! open_tty; then
+    PROVIDER="$remembered"
+    return 0
+  fi
+
+  local -a names=("${PROVIDERS_ALL[@]}")
+  local i reply="" default_n=1
+  for i in "${!names[@]}"; do
+    [[ "${names[$i]}" == "$remembered" ]] && default_n=$((i + 1))
+  done
+
+  local -a ids=() labels=() tags=()
+  local w_id=6 w_lbl=5 n
+  for i in "${!names[@]}"; do
+    ids+=("${names[$i]}")
+    labels+=("$(provider_label "${names[$i]}")")
+    if [[ "$((i + 1))" -eq "$default_n" ]]; then tags+=("(last used)"); else tags+=(""); fi
+    n="$(disp_len "${names[$i]}")";  (( n > w_id ))  && w_id=$n
+    n="$(disp_len "${labels[$i]}")"; (( n > w_lbl )) && w_lbl=$n
+  done
+  (( w_id  > 20 )) && w_id=20
+  (( w_lbl > 20 )) && w_lbl=20
+
+  local back_n=$(( ${#names[@]} + 1 ))
+  local width_n="${#back_n}"
+  while :; do
+    menu_head "Select a provider" \
+      "each one serves the OpenAI Responses API, which is the only wire Codex speaks"
+    for i in "${!ids[@]}"; do
+      local n_color="$_c_n" row
+      [[ "$((i + 1))" -eq "$default_n" ]] && n_color="$_c_p"
+      row="$(printf '%s%s%s)%s  %s  %s' \
+        "$(menu_mark "$([[ "$((i + 1))" -eq "$default_n" ]] && echo 1 || echo 0)")" \
+        "$n_color" "$(menu_pad "$((i + 1))" "$width_n" r)" "$_c_x" \
+        "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+        "$(menu_cell "${labels[$i]}" "$w_lbl")")"
+      [[ -n "${tags[$i]}" ]] && row+="  $_c_g${tags[$i]}$_c_x"
+      printf '%s\n' "$row" >&2
+    done
+    printf '%s%s%s)%s  %sgo back / quit%s\n' \
+      "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+    hr
+    menu_hint "Enter = ${ids[$((default_n - 1))]}   •   number = choose   •   r = forget remembered picks   •   h = help"
+    printf '  select 1-%d [%d]: ' "$back_n" "$default_n" >&2
+    IFS= read -r reply <&3 || reply=""
+    reply="$(sanitize "$reply")"
+    [[ -z "$reply" ]] && reply="$default_n"
+
+    case "$reply" in
+      h|H|\?)
+        printf '\n' >&2
+        printf '  %sHow this menu works%s\n' "$_c_h" "$_c_x" >&2
+        printf '  %s•%s Every provider here serves POST /v1/responses, the only API Codex speaks.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s Numes and NVIDIA are absent: they answer 404 there. Use zynu-claude for those.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s Each provider keeps its own key, last model and free-only setting.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s %sr%s forgets the remembered picks and re-reads every catalogue.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %s%d)%s leaves without starting a session.\n' "$_c_n" "$_c_x" "$_c_b" "$back_n" "$_c_x" >&2
+        printf '\n' >&2
+        continue
+        ;;
+      r|R)
+        reset_remembered_state
+        remembered="$PROVIDER_DEFAULT"
+        default_n=1
+        for i in "${!names[@]}"; do
+          [[ "${names[$i]}" == "$remembered" ]] && default_n=$((i + 1))
+        done
+        for i in "${!tags[@]}"; do
+          if [[ "$((i + 1))" -eq "$default_n" ]]; then tags[$i]="(last used)"; else tags[$i]=""; fi
+        done
+        continue
+        ;;
+    esac
+
+    if [[ "$reply" =~ ^[0-9]+$ ]]; then
+      if (( reply >= 1 && reply <= ${#names[@]} )); then
+        PROVIDER="${names[$((reply - 1))]}"
+        break
+      fi
+      if (( reply == back_n )); then
+        quit_menu
+      fi
+    fi
+    if provider_is_known "$reply"; then PROVIDER="$reply"; break; fi
+    warn "not a provider: $reply"
+  done
+}
+
+# Every value derived from PROVIDER. A function because the provider can change:
+# a provider that is out of quota sends the user back to the menu, and this must
+# be re-derived for the next one.
+prepare_provider() {
+  API_KEY="$API_KEY_FROM_ENV"
+  key_from_env=0
+  [[ -n "$API_KEY" ]] && key_from_env=1
+
+  if [[ -z "$API_KEY" ]]; then
+    local _key_var
+    _key_var="$(provider_key_var "$PROVIDER")"
+    API_KEY="$(sanitize "${!_key_var:-}")"
+    [[ -n "$API_KEY" ]] && key_from_env=1
+  fi
+
+  BASE_URL="${BASE_URL_EXPLICIT:-$(provider_base_url "$PROVIDER")}"
+  BASE_URL="${BASE_URL%/}"
+  KEY_FILE="$STATE_DIR/${PROVIDER}.key"
+  DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
+
+  if [[ -z "$API_KEY" && -s "$KEY_FILE" ]]; then
+    API_KEY="$(sanitize "$(cat "$KEY_FILE" 2>/dev/null || true)")"
+  fi
+
+  PROVIDER_TITLE="$(provider_label "$PROVIDER")"
+  PROVIDER_KEY_VAR="$(provider_key_var "$PROVIDER")"
+  KEYS_URL="$(provider_keys_url)"
+  attempt=0
+  ALL_MODELS=""
+  CATALOG_FILE="$STATE_DIR/catalog-${PROVIDER}.json"
+}
+
+ask_key() {
+  open_tty || return 1
+  menu_head "$PROVIDER_TITLE API key" "create or rotate one at $(provider_keys_url "$PROVIDER")"
+  printf '  paste the key here (input is hidden): ' >&2
+  local typed=""
+  IFS= read -r -s typed <&3 || typed=""
+  printf '\n' >&2
+  API_KEY="$(sanitize "$typed")"
+  [[ -n "$API_KEY" ]]
+}
+
+remember_key() {
+  [[ -n "$API_KEY" ]] || return 0
+  (( key_from_env )) && return 0
+  [[ -s "$KEY_FILE" && "$(sanitize "$(cat "$KEY_FILE" 2>/dev/null || true)")" == "$API_KEY" ]] && return 0
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  ( umask 077; printf '%s\n' "$API_KEY" >"$KEY_FILE" ) 2>/dev/null || true
+  chmod 600 -- "$KEY_FILE" 2>/dev/null || true
+}
+
+# --- credentials -------------------------------------------------------------
+
+api_get() {
+  local path="$1" out
+  out="$(curl -sS --max-time 25 \
+           -H "Authorization: Bearer $API_KEY" \
+           -H 'Accept: application/json' \
+           -w $'\n%{http_code}' \
+           "$BASE_URL$path" 2>/dev/null)" || out=$'\n000'
+  HTTP_CODE="${out##*$'\n'}"
+  HTTP_BODY="${out%$'\n'*}"
+  [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
+}
+
+# /v1/models proves the key was accepted, but on several of these hosts it is
+# public and answers 200 with no key at all. A one-token /v1/responses request
+# is the only honest check: any answer from the model layer (200, or a 400/402/
+# 404 about the model or the account) proves the key got through; 401/403 does
+# not.
+RESPONSES_CODE=""
+RESPONSES_BODY=""
+responses_probe() {
+  local model="$1" out
+  out="$(curl -sS --max-time 40 \
+           -H "Authorization: Bearer $API_KEY" \
+           -H 'content-type: application/json' \
+           -w $'\n%{http_code}' \
+           -d "{\"model\":\"$(json_escape "$model")\",\"input\":\"hi\",\"max_output_tokens\":16}" \
+           "$BASE_URL/responses" 2>/dev/null)" || out=$'\n000'
+  RESPONSES_CODE="${out##*$'\n'}"
+  RESPONSES_BODY="${out%$'\n'*}"
+  [[ "$RESPONSES_CODE" =~ ^[0-9]{3}$ ]] || RESPONSES_CODE=000
+}
+
+json_escape() {
+  printf '%s' "$1" | "$PYTHON" -c '
+import json,sys
+sys.stdout.write(json.dumps(sys.stdin.read())[1:-1])
+'
+}
+
+validate_provider() {
+  while :; do
+    if [[ -z "$API_KEY" ]]; then
+      if ! ask_key; then
+        die "a $PROVIDER_TITLE API key is required.
+       Get one at $KEYS_URL, then either paste it when prompted, or export
+       $PROVIDER_KEY_VAR and re-run."
+      fi
+    fi
+
+    api_get "/models"
+    case "$HTTP_CODE" in
+      200) break ;;
+      401|403)
+        if (( key_from_env )); then
+          die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $HTTP_CODE).
+       ${HTTP_BODY:0:200}
+       Rotate it at $KEYS_URL."
+        fi
+        attempt=$((attempt + 1))
+        warn "$PROVIDER_TITLE rejected that key (HTTP $HTTP_CODE)."
+        (( attempt >= 3 )) && die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+        rm -f -- "$KEY_FILE" 2>/dev/null || true
+        API_KEY=""
+        continue
+        ;;
+      402)
+        die "$PROVIDER_TITLE is out of quota (HTTP 402). ${HTTP_BODY:0:200}
+       Check the plan or billing at $KEYS_URL, or pick another provider." ;;
+      000)
+        die "could not reach $BASE_URL.
+       Check your connection, or set ZYNU_CODEX_BASE_URL." ;;
+      *)
+        die "$BASE_URL/models answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}" ;;
+    esac
+  done
+}
+
+# /models proves the key was accepted, but on several of these hosts it is
+# public and answers 200 with no key at all, so a 200 there proves nothing about
+# the credential. One tiny /responses turn does: it is the route the session will
+# actually use, and 401/403 from it is the honest answer.
+#
+# The model probed is the first row of the catalogue just fetched, NOT the
+# provider default: the default may not be on offer for this key, and probing it
+# would spend a real inference call proving something about the wrong model.
+verify_route() {
+  local probe_model
+  probe_model="$(printf '%s\n' "$ALL_MODELS" | head -n 1 | cut -d$'\x1f' -f1)"
+  [[ -n "$probe_model" ]] || return 0
+
+  responses_probe "$probe_model"
+  case "$RESPONSES_CODE" in
+    401|403)
+      if (( key_from_env )); then
+        die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $RESPONSES_CODE).
+       ${RESPONSES_BODY:0:200}
+       Rotate it at $KEYS_URL."
+      fi
+      warn "$PROVIDER_TITLE rejected that key (HTTP $RESPONSES_CODE)."
+      rm -f -- "$KEY_FILE" 2>/dev/null || true
+      return 1
+      ;;
+    404)
+      # The route itself is missing. Saying so beats a session that 404s on
+      # every turn.
+      die "$BASE_URL/responses answered HTTP 404.
+       This provider does not serve the OpenAI Responses API, which is the only
+       wire Codex speaks. Use zynu-claude for it instead." ;;
+  esac
+  return 0
+}
+
+# --- the catalogue -----------------------------------------------------------
+#
+# Every provider here returns an OpenAI-shaped {"data": [{...}]} catalogue. What
+# is NOT uniform is which of those entries can drive Codex: a chat-only model, a
+# transcription model or one without tool calling answers prose but cannot read a
+# file or run a command. The filter is applied only when the catalogue says
+# enough to apply it, so a sparse catalogue is never emptied by a guess.
+
+# Fields: id \x1f label \x1f ctx \x1f prompt_price \x1f completion_price
+parse_models() {
+  printf '%s' "$HTTP_BODY" | "$PYTHON" -c '
+import json, sys, re
+
+raw = sys.stdin.read()
+try:
+    doc = json.loads(raw)
+except ValueError:
+    sys.exit(0)
+
+rows = doc.get("data") if isinstance(doc, dict) else doc
+if not isinstance(rows, list):
+    sys.exit(0)
+
+FREE_ONLY = (__import__("os").environ.get("ZYNU_CODEX_FREE_ONLY_ACTIVE", "0") == "1")
+
+
+def num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def price_of(entry):
+    """(prompt, completion) as floats, or None when the entry carries no price."""
+    pricing = entry.get("pricing")
+    if isinstance(pricing, dict):
+        p = num(pricing.get("prompt", pricing.get("input")))
+        c = num(pricing.get("completion", pricing.get("output")))
+        if p is not None or c is not None:
+            return (p or 0.0, c or 0.0)
+    p = num(entry.get("prompt_price", entry.get("input_price")))
+    c = num(entry.get("completion_price", entry.get("output_price")))
+    if p is not None or c is not None:
+        return (p or 0.0, c or 0.0)
+    return None
+
+
+def ctx_of(entry):
+    for key in ("context_window", "context_length", "max_context_length",
+                "max_input_tokens", "input_token_limit"):
+        v = entry.get(key)
+        if isinstance(v, int) and v > 0:
+            return v
+        if isinstance(v, dict):
+            for k2 in ("input", "max"):
+                v2 = v.get(k2)
+                if isinstance(v2, int) and v2 > 0:
+                    return v2
+    top = entry.get("top_provider")
+    if isinstance(top, dict) and isinstance(top.get("context_length"), int):
+        return top["context_length"]
+    return 0
+
+
+def chat_capable(entry):
+    """False only when the entry explicitly says it cannot do what Codex needs."""
+    arch = entry.get("architecture") or {}
+    outputs = arch.get("output_modalities") or arch.get("modality", "")
+    if isinstance(outputs, list):
+        if outputs and "text" not in outputs:
+            return False
+    elif isinstance(outputs, str) and outputs:
+        if not outputs.endswith("->text") and "text" in outputs and "->" in outputs:
+            return False
+    params = entry.get("supported_parameters")
+    if isinstance(params, list) and params and "tools" not in params:
+        return False
+    caps = entry.get("capabilities")
+    if isinstance(caps, dict) and caps.get("tools") is False:
+        return False
+    if entry.get("supports_tools") is False:
+        return False
+    return True
+
+
+out = []
+for entry in rows:
+    if not isinstance(entry, dict):
+        continue
+    mid = entry.get("id") or entry.get("slug")
+    if not isinstance(mid, str) or not mid:
+        continue
+    if not chat_capable(entry):
+        continue
+    price = price_of(entry)
+    if FREE_ONLY and price is not None and (price[0] > 0 or price[1] > 0):
+        continue
+    label = entry.get("name") or entry.get("display_name") or mid
+    ctx = ctx_of(entry)
+    if price is None:
+        pfield, cfield = "n/a", "n/a"
+    else:
+        pfield = ("%g" % price[0]) if price[0] else "0"
+        cfield = ("%g" % price[1]) if price[1] else "0"
+    out.append("\x1f".join([mid, label, str(ctx), pfield, cfield]))
+
+# Cheapest first, so the free ones lead. Rows with no price sort after priced
+# ones rather than being dropped: unknown is not expensive.
+def sort_key(row):
+    p = row.split("\x1f")[3]
+    if p == "n/a":
+        return (1, 0.0)
+    try:
+        return (0, float(p))
+    except ValueError:
+        return (1, 0.0)
+
+out.sort(key=sort_key)
+sys.stdout.write("\n".join(out))
+'
+}
+
+# The same catalogue without the free-only filter, used to name the cheapest
+# model when free-only would otherwise empty the list.
+parse_models_unfiltered() {
+  ZYNU_CODEX_FREE_ONLY_ACTIVE=0 parse_models
+}
+
+cheapest_row() {
+  printf '%s\n' "$1" | head -n 1
+}
+
+# Catalogue prices are per token, which is unreadable at the numbers real
+# providers publish ($0.0000015). They are shown per million tokens, the way
+# every pricing page quotes them, so "free" and "cheap" are distinguishable at a
+# glance. A row with no price field says n/a rather than claiming free.
+price_label() {
+  local p="$1" c="$2"
+  [[ "$p" == "n/a" ]] && { printf 'n/a'; return 0; }
+  awk -v p="$p" -v c="$c" '
+    function per_m(v) {
+      v = v * 1000000
+      if (v == 0) return "0"
+      if (v >= 10) return sprintf("%.0f", v)
+      if (v >= 1) return sprintf("%.2f", v)
+      return sprintf("%.4f", v)
+    }
+    BEGIN {
+      if (p + 0 == 0 && c + 0 == 0) { print "free"; exit }
+      d = "$"
+      printf "%s%s/%s%s per M\n", d, per_m(p), d, per_m(c)
+    }'
+}
+
+ctx_label() {
+  local n="${1:-0}"
+  (( n > 0 )) || { printf '?'; return 0; }
+  if (( n >= 1000000 )); then
+    printf '%dM' "$((n / 1000000))"
+  elif (( n >= 1000 )); then
+    printf '%dk' "$((n / 1000))"
+  else
+    printf '%s' "$n"
+  fi
+}
+
+confirm_paid_catalog() {
+  local id="$1" price="$2" ctx="$3" reply=""
+  open_tty || return 1
+  printf '\n' >&2
+  printf '  %s%s has no model priced free, and free-only is on.%s\n' "$_c_y" "$PROVIDER_TITLE" "$_c_x" >&2
+  printf '  cheapest: %s (%s, %s context)\n' "$id" "$price" "$ctx" >&2
+  printf '  start a session on the paid catalogue for THIS run only? [y/N] ' >&2
+  IFS= read -r reply <&3 || reply=""
+  [[ "$(sanitize "$reply")" == [yY]* ]]
+}
+
+free_only_state() {
+  if [[ "${ZYNU_CODEX_FREE_ONLY:-0}" == "1" ]]; then printf 'on'; else printf 'off'; fi
+}
+
+persist_free_only() {
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$ZYNU_CODEX_FREE_ONLY" >"$FREE_ONLY_FILE" 2>/dev/null || true
+}
+
+fetch_catalog() {
+  api_get "/models"
+  case "$HTTP_CODE" in
+    200) ;;
+    503) die "$PROVIDER_TITLE's catalogue is temporarily unavailable (HTTP 503).
+         Retry in a minute." ;;
+    000) die "could not reach $BASE_URL/models.
+         Check your connection, or set ZYNU_CODEX_BASE_URL." ;;
+    *)   die "$BASE_URL/models answered HTTP $HTTP_CODE.
+         ${HTTP_BODY:0:300}" ;;
+  esac
+
+  ALL_MODELS="$(ZYNU_CODEX_FREE_ONLY_ACTIVE="${ZYNU_CODEX_FREE_ONLY:-0}" parse_models || true)"
+
+  if [[ -z "$ALL_MODELS" && "${ZYNU_CODEX_FREE_ONLY:-0}" == "1" ]]; then
+    local paid cheapest c_id c_price c_ctx
+    paid="$(parse_models_unfiltered || true)"
+    if [[ -n "$paid" ]]; then
+      cheapest="$(cheapest_row "$paid")"
+      IFS=$'\x1f' read -r c_id _label c_ctx c_price _cprice <<<"$cheapest"
+      if confirm_paid_catalog "$c_id" "$(price_label "$c_price" 0)" "$(ctx_label "$c_ctx")"; then
+        export ZYNU_CODEX_FREE_ONLY=0
+        warn "$PROVIDER_TITLE: free-only is on, but nothing there is priced free.
+       Continuing on the paid catalogue for this run only; your saved setting
+       still says free-only, so the next launch will ask again."
+        ALL_MODELS="$paid"
+      else
+        die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
+       Unset ZYNU_CODEX_FREE_ONLY (or press f in the picker) to see the paid
+       catalogue, or pick another provider."
+      fi
+    else
+      die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
+       Unset ZYNU_CODEX_FREE_ONLY to see the paid catalogue."
+    fi
+  fi
+
+  if [[ -z "$ALL_MODELS" ]]; then
+    if [[ "${ZYNU_CODEX_FREE_ONLY:-0}" == "1" ]]; then
+      die "no free models are listed for this key.
+       Unset ZYNU_CODEX_FREE_ONLY to see the paid catalogue."
+    fi
+    die "$BASE_URL/models returned no models this key can use.
+       ${HTTP_BODY:0:300}"
+  fi
+}
+
+# --- reachability ------------------------------------------------------------
+#
+# A model in the catalogue is not necessarily a model this key can start a turn
+# on: some are gated, and some cannot emit Responses-format tool calls. One
+# probe per model, cached for a day. Off by default because it costs one request
+# per model.
+
+reachable_file() {
+  printf '%s/reachable-%s-%s' "$STATE_DIR" "$PROVIDER" \
+    "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+}
+
+reachable_cache_fresh() {
+  local f
+  f="$(reachable_file "$1")"
+  [[ -s "$f" ]] || return 1
+  [[ -n "$(find "$f" -newermt '-1 day' 2>/dev/null || true)" ]]
+}
+
+probe_one() {
+  local id="$1" out code
+  out="$(curl -sS --max-time 30 \
+           -H "Authorization: Bearer $API_KEY" \
+           -H 'content-type: application/json' \
+           -w $'\n%{http_code}' \
+           -d "{\"model\":\"$(json_escape "$id")\",\"input\":\"hi\",\"max_output_tokens\":16}" \
+           "$BASE_URL/responses" 2>/dev/null)" || out=$'\n000'
+  code="${out##*$'\n'}"
+  case "$code" in
+    200|400|402|422) printf 'yes' ;;   # answered at the model layer
+    *)               printf 'no' ;;
+  esac
+}
+
+filter_reachable() {
+  [[ "${ZYNU_CODEX_REACHABLE:-0}" == "1" ]] || return 0
+  local -a keep=()
+  local row id verdict
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    id="${row%%$'\x1f'*}"
+    if [[ "${ZYNU_CODEX_REACHABLE_REFRESH:-0}" != "1" ]] && reachable_cache_fresh "$id"; then
+      verdict="$(cat "$(reachable_file "$id")" 2>/dev/null || echo no)"
+    else
+      verdict="$(probe_one "$id")"
+      mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+      printf '%s' "$verdict" >"$(reachable_file "$id")" 2>/dev/null || true
+    fi
+    [[ "$verdict" == "yes" ]] && keep+=("$row")
+  done <<<"$ALL_MODELS"
+
+  if (( ${#keep[@]} == 0 )); then
+    warn "no model answered a live probe; keeping the full catalogue."
+    return 0
+  fi
+  ALL_MODELS="$(printf '%s\n' "${keep[@]}")"
+}
+
+# --- the model picker --------------------------------------------------------
+
+toggle_free_only() {
+  if [[ "$ZYNU_CODEX_FREE_ONLY" == "1" ]]; then
+    ZYNU_CODEX_FREE_ONLY=0
+    persist_free_only
+    info "free-only off: the whole catalogue is listed."
+  else
+    ZYNU_CODEX_FREE_ONLY=1
+    persist_free_only
+    info "free-only on: only models priced \$0 in and \$0 out are listed."
+  fi
+}
+
+rebuild_rows() {
+  ALL_MODELS="$(ZYNU_CODEX_FREE_ONLY_ACTIVE="${ZYNU_CODEX_FREE_ONLY:-0}" parse_models || true)"
+  if [[ -z "$ALL_MODELS" ]]; then
+    # Turning the filter ON can empty a priced catalogue. Falling back to the
+    # full list is the useful answer, but the saved preference is left alone:
+    # silently rewriting the user's setting because of one provider is how a
+    # preference becomes a surprise on the next launch.
+    local paid cheapest c_id c_ctx c_price
+    paid="$(parse_models_unfiltered || true)"
+    if [[ -n "$paid" ]]; then
+      cheapest="$(cheapest_row "$paid")"
+      IFS=$'\x1f' read -r c_id _l c_ctx c_price _cp <<<"$cheapest"
+      warn "nothing here is priced free; the cheapest is $c_id at $(price_label "$c_price" 0).
+       Showing the full catalogue for this run. Your saved free-only setting is unchanged."
+    else
+      warn "the catalogue came back empty; the previous list is kept."
+      return 0
+    fi
+    ALL_MODELS="$paid"
+  fi
+}
+
+draw_model_menu() {
+  local -a ids=() labels=() prices=() ctxs=()
+  local id label ctx prompt completion
+  while IFS=$'\x1f' read -r id label ctx prompt completion; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    labels+=("${label:-$id}")
+    prices+=("$(price_label "$prompt" "$completion")")
+    ctxs+=("$(ctx_label "$ctx")")
+  done <<<"$ALL_MODELS"
+
+  local w_id=4 w_lbl=5 w_p=6 w_c=5 n_i
+  for n_i in "${!ids[@]}"; do
+    local x
+    x="$(disp_len "${ids[$n_i]}")";   (( x > w_id ))  && w_id=$x
+    x="$(disp_len "${labels[$n_i]}")"; (( x > w_lbl )) && w_lbl=$x
+    x="$(disp_len "${prices[$n_i]}")"; (( x > w_p ))  && w_p=$x
+    x="$(disp_len "${ctxs[$n_i]}")";   (( x > w_c ))  && w_c=$x
+  done
+  (( w_id  > 46 )) && w_id=46
+  (( w_lbl > 30 )) && w_lbl=30
+  (( w_p   > 18 )) && w_p=18
+
+  menu_head "Select a model" \
+    "free-only is $(free_only_state) · Enter = last used · u = refetch · f = free-only · b = back"
+  local i row
+  for i in "${!ids[@]}"; do
+    local mark=0
+    [[ "$((i + 1))" -eq "${default_n:-1}" ]] && mark=1
+    row="$(printf '%s%s%s)%s  %s  %s  %s  %s' \
+      "$(menu_mark "$mark")" "$_c_n" \
+      "$(menu_pad "$((i + 1))" "${#back_n}" r)" "$_c_x" \
+      "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+      "$(menu_cell "${labels[$i]}" "$w_lbl")" \
+      "$(menu_cell "${ctxs[$i]}" "$w_c" r)" \
+      "$(menu_cell "${prices[$i]}" "$w_p" r)")"
+    printf '%s\n' "$row" >&2
+  done
+  printf '%s%s%s)%s  %s-- back --%s\n' \
+    "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "${#back_n}" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+  hr
+}
+
+choose_model() {
+  local id label ctx prompt completion
+  if [[ -n "${ZYNU_CODEX_MODEL:-}" ]]; then
+    MODEL="$ZYNU_CODEX_MODEL"
+    return 0
+  fi
+
+  open_tty || die "no terminal to choose a model on.
+       Set ZYNU_CODEX_MODEL=<model-id> to skip the picker."
+
+  local previous="" default_n=1
+  if [[ -r "$LAST_MODEL_FILE" ]]; then
+    previous="$(sanitize "$(cat "$LAST_MODEL_FILE" 2>/dev/null || true)")"
+  fi
+  [[ -n "$previous" ]] || previous="$DEFAULT_MODEL"
+
+  # default_n is computed from the current row set, so it is recomputed after
+  # every refetch or filter toggle.
+  compute_default() {
+    default_n=1
+    local i=0 row_id
+    while IFS=$'\x1f' read -r row_id _rest; do
+      [[ -n "$row_id" ]] || continue
+      i=$((i + 1))
+      [[ "$row_id" == "$previous" ]] && default_n=$i
+    done <<<"$ALL_MODELS"
+  }
+
+  local back_n
+  while :; do
+    compute_default
+    back_n=$(( $(printf '%s\n' "$ALL_MODELS" | grep -c '' || true) + 1 ))
+    draw_model_menu
+    menu_hint "Enter = row $default_n   •   number = choose   •   u = refetch catalogue   •   f = free-only ($(free_only_state))   •   b = back"
+    printf '  select 1-%d [%d]: ' "$back_n" "$default_n" >&2
+    local reply=""
+    IFS= read -r reply <&3 || reply=""
+    reply="$(sanitize "$reply")"
+    [[ -z "$reply" ]] && reply="$default_n"
+    case "$reply" in
+      f|F) toggle_free_only; rebuild_rows; continue ;;
+      u|U)
+        # A refetch that fails must not end the session: the list on screen is
+        # still usable, and fetch_catalog would otherwise die() inside the picker.
+        if ! ( fetch_catalog ) 2>/dev/null; then
+          warn "the catalogue could not be re-read; keeping the current list."
+        fi
+        continue
+        ;;
+      b|B|back) MODEL="__BACK__"; return 0 ;;
+      h|H|\?)
+        printf '\n  %sModel picker%s\n' "$_c_h" "$_c_x" >&2
+        printf '  %s•%s Type a row number to start a session on that model.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s %su%s re-fetches the catalogue.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %sf%s flips free-only; it is remembered for next launch.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %sb%s returns to the provider menu.\n\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        continue
+        ;;
+    esac
+    if [[ "$reply" =~ ^[0-9]+$ ]]; then
+      if (( reply >= 1 && reply < back_n )); then
+        MODEL="$(printf '%s\n' "$ALL_MODELS" | sed -n "${reply}p" | cut -d$'\x1f' -f1)"
+        return 0
+      fi
+      if (( reply == back_n )); then MODEL="__BACK__"; return 0; fi
+    fi
+    warn "not a choice: $reply"
+  done
+}
+
+remember_model() {
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$MODEL" >"$LAST_MODEL_FILE" 2>/dev/null || true
+}
+
+# --- the Codex model catalog -------------------------------------------------
+#
+# Codex knows nothing about a third-party model id, so it falls back to guesswork
+# and says so ("Model metadata for X not found. Defaulting to fallback
+# metadata; this can degrade performance"). The catalog is where context window,
+# output ceiling and the features Codex is allowed to use per model are declared,
+# and it is the closest analogue of Zynu-Claude's /model picker.
+#
+# `base_instructions` is REQUIRED on every entry: Codex refuses to load a catalog
+# whose entries omit both it and model_messages.instructions_template.
+#
+# No lesson is learned about which optional fields are tolerated, so the entry is
+# kept deliberately minimal: context window, output ceiling, shell style, patch
+# style, text-only input and no reasoning surface. A provider that rejects a
+# field it does not understand then has nothing extra to reject.
+write_model_catalog() {
+  local id label ctx prompt completion max_out
+  local rows=""
+  local first=1
+  while IFS=$'\x1f' read -r id label ctx prompt completion; do
+    [[ -n "$id" ]] || continue
+    [[ -n "$label" ]] || label="$id"
+    (( first )) || rows+=","$'\n'
+    first=0
+    # A 96k floor: a real session on a 32k window is more trouble than it is
+    # worth, and understating the window makes Codex compact early rather than
+    # 400 late, which is the safe direction.
+    local win="${ctx:-0}"
+    (( win < 96000 )) && win=96000
+    (( win > 1000000 )) && win=1000000
+    local out_cap=$(( win / 4 ))
+    (( out_cap > 32768 )) && out_cap=32768
+    (( out_cap < 4096 )) && out_cap=4096
+    rows+="    {
+      \"slug\": $(printf '%s' "$id" | "$PYTHON" -c 'import json,sys;print(json.dumps(sys.stdin.read()))'),
+      \"display_name\": $(printf '%s' "$label" | "$PYTHON" -c 'import json,sys;print(json.dumps(sys.stdin.read()))'),
+      \"description\": \"Routed by Zynu-Codex\",
+      \"context_window\": $win,
+      \"max_context_window\": $win,
+      \"default_reasoning_level\": \"none\",
+      \"supported_reasoning_levels\": [],
+      \"default_reasoning_summary\": \"none\",
+      \"supports_reasoning_summary\": false,
+      \"support_verbosity\": false,
+      \"shell_type\": \"shell_command\",
+      \"apply_patch_tool_type\": \"freeform\",
+      \"web_search_tool_type\": \"text\",
+      \"truncation_policy\": {\"mode\": \"tokens\", \"limit\": 10000},
+      \"input_modalities\": [\"text\"],
+      \"visibility\": \"list\",
+      \"supported_in_api\": true,
+      \"priority\": 1,
+      \"experimental_supported_tools\": [],
+      \"base_instructions\": \"You are a coding agent running in the Codex CLI. Be concise and precise.\"
+    }"
+  done <<<"$ALL_MODELS"
+  [[ -n "$rows" ]] || return 1
+
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  {
+    printf '{\n  "models": [\n'
+    printf '%s\n' "$rows"
+    printf '  ]\n}\n'
+  } >"$CATALOG_FILE" 2>/dev/null || return 0
+  chmod 600 -- "$CATALOG_FILE" 2>/dev/null || true
+
+  # A catalog Codex cannot parse is worse than no catalog: it aborts the launch.
+  "$PYTHON" -c 'import json,sys; json.load(open(sys.argv[1]))' "$CATALOG_FILE" 2>/dev/null \
+    || { warn "the generated model catalog did not parse; continuing without it."; rm -f -- "$CATALOG_FILE"; return 1; }
+  return 0
+}
+
+# --- one whole attempt -------------------------------------------------------
+
+try_provider() {
+  validate_provider
+  fetch_catalog
+  remember_key
+  verify_route || return 1
+  filter_reachable
+  choose_model
+  [[ -n "$MODEL" ]]
+}
+
+# The loop exists so a provider that fails after its key was accepted (a missing
+# route, a catalogue that cannot be read) can send the user back to the menu
+# instead of ending the run. When there is no menu — a pinned shim, an explicit
+# ZYNU_CODEX_PROVIDER, a scripted run — there is nowhere to go back to, so one
+# attempt is all there is and its error is the run's error. Without this the
+# loop would retry the same failing provider forever.
+if can_show_menu; then
+  while :; do
+    choose_provider
+    prepare_provider
+    MODEL=""
+
+    if ! try_provider; then
+      warn "$PROVIDER_TITLE could not start a session."
+      PROVIDER=""
+      MODEL=""
+      continue
+    fi
+    [[ "$MODEL" == "__BACK__" ]] && { MODEL=""; PROVIDER=""; continue; }
+    break
+  done
+  remember_provider
+else
+  choose_provider
+  prepare_provider
+  MODEL=""
+  try_provider || die "$PROVIDER_TITLE could not start a session."
+  remember_provider
+fi
+
+remember_model
+close_tty
+
+# --- routing -----------------------------------------------------------------
+#
+# Everything Codex needs to reach this provider, expressed as `-c` overrides
+# rather than a file in ~/.codex. That keeps the route scoped to this process:
+# a plain `codex` in another terminal keeps whatever config it had, and nothing
+# has to be undone when this session ends.
+#
+# `-c` is accepted both before and after the subcommand; putting the routing
+# block first means it applies to every subcommand form, including
+# `zynu-codex exec ...` and `zynu-codex mcp list`.
+#
+# The key is passed as an env_key rather than written anywhere: Codex reads the
+# variable named here and sends it as a bearer token. ZYNU_CODEX_ROUTE_KEY is set
+# for this process only.
+
+export ZYNU_CODEX_ROUTE_KEY="$API_KEY"
+
+_ctx_window="$(printf '%s\n' "$ALL_MODELS" | awk -F$'\x1f' -v m="$MODEL" '$1==m {print $3; exit}')"
+[[ -n "$_ctx_window" ]] || _ctx_window=128000
+(( _ctx_window > 1000000 )) && _ctx_window=1000000
+(( _ctx_window < 96000 )) && _ctx_window=96000
+
+_codex_args=()
+_codex_args+=(-c "model_provider=\"zynu\"")
+# A bare `-c model=<id>` is parsed as TOML, so a dotted id (`qwen-3.8-27b:free`)
+# or one starting with a digit would not survive. The quoted form is a TOML
+# string, which is what Codex wants.
+_codex_args+=(-c "model=\"$MODEL\"")
+_codex_args+=(-c "model_providers.zynu.name=\"$(provider_label "$PROVIDER")\"")
+_codex_args+=(-c "model_providers.zynu.base_url=\"$BASE_URL\"")
+_codex_args+=(-c "model_providers.zynu.env_key=\"ZYNU_CODEX_ROUTE_KEY\"")
+_codex_args+=(-c 'model_providers.zynu.wire_api="responses"')
+_codex_args+=(-c "model_providers.zynu.request_max_retries=4")
+_codex_args+=(-c "model_providers.zynu.stream_max_retries=4")
+_codex_args+=(-c "model_providers.zynu.stream_idle_timeout_ms=600000")
+_codex_args+=(-c "model_context_window=$_ctx_window")
+
+# A generated catalog, unless told not to. Without it Codex says "Model
+# metadata for X not found" on every launch and guesses the context window.
+CATALOG_NOTE=""
+if [[ "${ZYNU_CODEX_NO_CATALOG:-0}" != "1" ]] && write_model_catalog; then
+  _codex_args+=(-c "model_catalog_json=\"$CATALOG_FILE\"")
+else
+  CATALOG_NOTE="no model catalog; Codex will guess this model's metadata"
+fi
+
+# The instructions Codex would otherwise ship for OpenAI's own model. Replacing
+# them keeps the agent usable on a provider whose model was not trained on the
+# GPT prompt, and drops the OpenAI-specific tool expectations (apply_patch
+# freeform, unified exec) that a third-party model gets wrong.
+INSTRUCTIONS_NOTE=""
+if [[ "${ZYNU_CODEX_NO_INSTRUCTIONS:-0}" == "1" ]]; then
+  INSTRUCTIONS_NOTE="keeping Codex's own instructions (ZYNU_CODEX_NO_INSTRUCTIONS=1)"
+elif [[ -s "$INSTRUCTIONS_FILE" ]]; then
+  _codex_args+=(-c "model_instructions_file=\"$INSTRUCTIONS_FILE\"")
+else
+  INSTRUCTIONS_NOTE="no custom instructions file; using Codex's defaults"
+fi
+
+# --- self-update -------------------------------------------------------------
+
+maybe_self_update() {
+  [[ "${ZYNU_CODEX_NO_UPDATE:-0}" == "1" ]] && return 0
+  local updater="$_self_dir/zynu-codex-update.sh"
+  [[ -x "$updater" ]] || return 0
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$updater" >/dev/null 2>&1 </dev/null &
+  else
+    "$updater" >/dev/null 2>&1 </dev/null &
+  fi
+  disown 2>/dev/null || true
+  return 0
+}
+
+maybe_self_update
+
+# --- hand off ----------------------------------------------------------------
+
+info "$PROVIDER_TITLE · $MODEL"
+if [[ "${ZYNU_CODEX_VERBOSE:-0}" == "1" ]]; then
+  info "endpoint: $BASE_URL/responses"
+  info "context:  $_ctx_window"
+  [[ -n "$CATALOG_NOTE" ]] && info "$CATALOG_NOTE"
+  [[ -n "$INSTRUCTIONS_NOTE" ]] && info "$INSTRUCTIONS_NOTE"
+fi
+
+# No pty trickery and no proxy child: Codex runs in the foreground and its exit
+# status is the wrapper's. `set +e` so a non-zero exit is passed through rather
+# than tripping `set -e`.
+_status=0
+set +e
+"$CODEX_BIN" "${_codex_args[@]}" "$@"
+_status=$?
+set -e
+exit "$_status"

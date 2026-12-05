@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# zynu-openrouter - run zynu-codex against OpenRouter, skipping the provider menu.
+#
+# This is the same program as zynu-codex with the provider pinned. Every argument
+# is forwarded verbatim, so `zynu-openrouter exec "..."`, `zynu-openrouter mcp
+# list` and every other Codex flag behave exactly as they do through zynu-codex.
+#
+# OpenRouter serves the OpenAI Responses API natively, so no translation proxy is
+# involved: the key is sent straight to https://openrouter.ai/api/v1/responses.
+# Configure it with OPENROUTER_API_KEY or ZYNU_CODEX_API_KEY.
+
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+ZYNU_CODEX_PROVIDER=openrouter
+export ZYNU_CODEX_PROVIDER
+
+exec "$_self_dir/zynu-codex" "$@"
