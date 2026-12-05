@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Zynu-Codex Usage — Interactive sessions, non-interactive exec, provider shims, environment variables.">
+  <title>Usage — Zynu-Codex</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Zynu<span>.</span>Codex</a>
+      <nav>
+        <ul>
+          <li><a href="/providers.html">Providers</a></li>
+          <li><a href="/install.html">Install</a></li>
+          <li><a href="/usage.html" class="active">Usage</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header">
+      <div class="container">
+        <h1>Usage</h1>
+        <p>Every Codex flag and subcommand works. The wrapper only adds routing.</p>
+      </div>
+    </section>
+
+    <section class="section content">
+      <div class="container">
+        <h2>Interactive Session</h2>
+        <pre><code>zynu-codex</code></pre>
+        <p>Shows provider menu, asks for key (once, then cached), shows model picker with free models only, then hands off to Codex.</p>
+
+        <h2>Non-Interactive</h2>
+        <pre><code>zynu-codex exec "explain this function"
+zynu-codex exec "refactor this file" --dangerously-bypass-approvals-and-sandbox</code></pre>
+        <p>All arguments pass through to Codex untouched.</p>
+
+        <h2>Provider Shims</h2>
+        <p>Skip the provider menu entirely:</p>
+        <pre><code>zynu-openrouter
+zynu-groq
+zynu-coarena
+zynu-kenari
+zynu-crowllm
+zynu-tokenharbor
+zynu-logfare</code></pre>
+
+        <h2>Environment Variables</h2>
+        <table class="env-table glass">
+          <thead>
+            <tr><th>Variable</th><th>Effect</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>ZYNU_CODEX_PROVIDER</code></td><td>Provider to use; skips the menu</td></tr>
+            <tr><td><code>ZYNU_CODEX_API_KEY</code></td><td>Key to use; skips the prompt and the cache</td></tr>
+            <tr><td><code>ZYNU_CODEX_MODEL</code></td><td>Model id; skips the picker</td></tr>
+            <tr><td><code>ZYNU_CODEX_BASE_URL</code></td><td>API root (default depends on the provider)</td></tr>
+            <tr><td><code>ZYNU_CODEX_BIN</code></td><td>Codex binary (default: <code>codex</code> on PATH)</td></tr>
+            <tr><td><code>ZYNU_CODEX_STATE_DIR</code></td><td>Key cache, last pick, catalogs, overlays</td></tr>
+            <tr><td><code>ZYNU_CODEX_NO_UPDATE=1</code></td><td>Never auto-update</td></tr>
+            <tr><td><code>ZYNU_CODEX_NO_CATALOG=1</code></td><td>Don't hand Codex a generated model catalog</td></tr>
+            <tr><td><code>ZYNU_CODEX_NO_INSTRUCTIONS=1</code></td><td>Keep Codex's own instructions</td></tr>
+            <tr><td><code>ZYNU_CODEX_VERBOSE=1</code></td><td>Print the endpoint and notices</td></tr>
+            <tr><td><code>ZYNU_CODEX_EFFORT</code></td><td>Reasoning effort (minimal, low, medium, high, max, ultra)</td></tr>
+            <tr><td><code>ZYNU_CODEX_ULTRA_CODE=1</code></td><td>Enable Ultra Code enhanced prompt</td></tr>
+          </tbody>
+        </table>
+
+        <h2>Scripting Examples</h2>
+        <h3>Pin a provider</h3>
+        <pre><code>ZYNU_CODEX_PROVIDER=openrouter ZYNU_CODEX_API_KEY=$OPENROUTER_API_KEY \
+  zynu-codex exec "write tests for auth.js"</code></pre>
+
+        <h3>Specify model and effort</h3>
+        <pre><code>ZYNU_CODEX_PROVIDER=groq ZYNU_CODEX_MODEL=openai/gpt-oss-120b \
+  ZYNU_CODEX_EFFORT=high zynu-codex exec "review this PR"</code></pre>
+
+        <h3>Ultra Code mode</h3>
+        <pre><code>ZYNU_CODEX_ULTRA_CODE=1 zynu-codex exec "design a distributed cache"</code></pre>
+
+        <h2>Model Picker</h2>
+        <p>Shows only free models (free-only is always on). Displays model ID, display name, context window, and price per million tokens. Defaults to last session's model when still available.</p>
+        <p>Keys:</p>
+        <ul>
+          <li><kbd>Enter</kbd> — select default</li>
+          <li><kbd>1-9</kbd> — select by number</li>
+          <li><kbd>u</kbd> — refetch catalogue</li>
+          <li><kbd>b</kbd> — back to provider menu</li>
+          <li><kbd>h</kbd> — help</li>
+        </ul>
+
+        <h2>Effort Picker</h2>
+        <p>Select reasoning effort level:</p>
+        <ul>
+          <li><strong>minimal</strong> — fastest responses</li>
+          <li><strong>low</strong> — quick answers</li>
+          <li><strong>medium</strong> — balanced thinking</li>
+          <li><strong>high</strong> — deeper analysis</li>
+          <li><strong>max</strong> — exhaustive analysis</li>
+          <li><strong>ultra</strong> — maximum thinking time</li>
+        </ul>
+        <p><strong>Ultra Code</strong> toggle enhances the system prompt with additional reasoning instructions. Keys: <kbd>1-6</kbd> for effort level, <kbd>u</kbd> to toggle Ultra Code, <kbd>b</kbd> for back.</p>
+
+        <h2>Key Caching</h2>
+        <p>Keys are cached per provider in <code>~/.local/share/zynu-codex/&lt;provider&gt;.key</code> (mode 600). Also reads from <code>~/.local/share/zynu-claude/</code> so a key already pasted for Zynu-Claude is not pasted twice.</p>
+        <p>Use <code>r</kbd> in the provider menu to forget remembered picks and re-read every catalogue.</p>
+
+        <h2>Free-Only</h2>
+        <p>Free-only is always on (zim-codex style). The model picker shows only models priced $0 in and $0 out. No toggle exists — this is the default and only mode.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="copyright">Zynu-Codex — MIT Licensed</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/providers.html">Providers</a>
+        <a href="/install.html">Install</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/main.js"></script>
+</body>
+</html>

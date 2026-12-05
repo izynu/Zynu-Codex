@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Install Zynu-Codex — Run OpenAI Codex against any provider.">
+  <title>Install — Zynu-Codex</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Zynu<span>.</span>Codex</a>
+      <nav>
+        <ul>
+          <li><a href="/providers.html">Providers</a></li>
+          <li><a href="/install.html" class="active">Install</a></li>
+          <li><a href="/usage.html">Usage</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header">
+      <div class="container">
+        <h1>Install</h1>
+        <p>Get Zynu-Codex running in three steps.</p>
+      </div>
+    </section>
+
+    <section class="section content">
+      <div class="container">
+        <h2>Prerequisites</h2>
+        <ul>
+          <li><strong>Codex CLI:</strong> <code>npm install -g @openai/codex</code></li>
+          <li><strong>Python 3.8+</strong> (for catalogue parsing)</li>
+          <li><strong>curl</strong> (for HTTP requests)</li>
+        </ul>
+        <p>The installer will auto-install missing Python packages: <code>litellm</code>, <code>uvicorn</code>, <code>fastapi</code>, <code>httpx</code>, <code>curl_cffi</code>. Set <code>ZYNU_CODEX_AUTO_INSTALL=1</code> to skip prompts.</p>
+
+        <h2>Quick Install</h2>
+        <pre><code>git clone https://github.com/izynu/Zynu-Codex.git
+cd Zynu-Codex
+./install.sh</code></pre>
+
+        <h2>What the Installer Does</h2>
+        <div class="steps">
+          <div class="step glass">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h3>Checks Requirements</h3>
+              <p>Verifies <code>codex</code>, <code>curl</code>, <code>python3</code>, and Python packages are available.</p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h3>Creates Directories</h3>
+              <p><code>~/.local/bin</code> and <code>~/.local/share/zynu-codex</code> (mode 700)</p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <h3>Installs Core Scripts</h3>
+              <p><code>zynu-codex</code>, <code>zynu-codex-update.sh</code>, <code>zynu-codex-instructions.md</code></p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">4</div>
+            <div class="step-content">
+              <h3>Installs Provider Shims</h3>
+              <p><code>zynu-openrouter</code>, <code>zynu-groq</code>, <code>zynu-coarena</code>, <code>zynu-kenari</code>, <code>zynu-crowllm</code>, <code>zynu-tokenharbor</code>, <code>zynu-logfare</code></p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">5</div>
+            <div class="step-content">
+              <h3>Installs Proxy Wrappers</h3>
+              <p>NVIDIA, TryFlama, Logfare, Apinex, WandB proxy/wrapper scripts to <code>~/.local/bin/proxies/</code></p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">6</div>
+            <div class="step-content">
+              <h3>Updates Shell RC</h3>
+              <p>Adds <code>~/.local/bin</code> to <code>PATH</code> in <code>.bashrc</code>, <code>.zshrc</code>, or <code>config.fish</code></p>
+            </div>
+          </div>
+        </div>
+
+        <h2>Installer Options</h2>
+        <div class="table-wrap glass">
+          <table>
+            <thead><tr><th>Flag</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>--dry-run</code></td><td>Print every action, change nothing</td></tr>
+              <tr><td><code>--no-rc</code></td><td>Skip shell RC updates</td></tr>
+              <tr><td><code>--skills-from DIR</code></td><td>Install skills from another repo</td></tr>
+              <tr><td><code>ZYNU_CODEX_AUTO_INSTALL=1</code></td><td>Auto-install missing requirements without prompting</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Uninstall</h2>
+        <pre><code>./uninstall.sh [--force] [--dry-run] [--keep-state]</code></pre>
+        <p>Removes wrappers, shims, proxies, state directory, shell RC lines, and environment.d config.</p>
+
+        <h2>Update</h2>
+        <pre><code>./update.sh [--check] [--dry-run] [--force]</code></pre>
+        <p>Fast-forwards the git checkout and re-runs install.sh. Background self-updater runs once an hour.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="copyright">Zynu-Codex — MIT Licensed</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/providers.html">Providers</a>
+        <a href="/usage.html">Usage</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/main.js"></script>
+</body>
+</html>

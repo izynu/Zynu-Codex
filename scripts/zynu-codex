@@ -75,7 +75,7 @@ _self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
 # The Responses *route* existing is not the same as a model driving Codex. A
 # model has to emit Responses-format tool calls (function_call items) or the
 # session can talk but not act. That is what ZYNU_CODEX_REACHABLE probes.
-PROVIDERS_ALL=(openrouter tokenharbor coarena kenari crowllm logfare groq)
+PROVIDERS_ALL=(openrouter tokenharbor coarena kenari crowllm logfare groq tryflama apinex wandb all-free)
 
 OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
 TOKENHARBOR_BASE_URL="https://tokenharbor.ai/v1"
@@ -85,13 +85,17 @@ CROWLLM_BASE_URL="https://crowllm.com/v1"
 LOGFARE_BASE_URL="https://logfare.ai/v1"
 GROQ_BASE_URL="https://api.groq.com/openai/v1"
 
-DEFAULT_MODEL_OPENROUTER="anthropic/inclusionai/ling-3.2-flash:free[1m]"
+DEFAULT_MODEL_OPENROUTER="anthropic/inclusionai/ling-3.2-flash:free"
 DEFAULT_MODEL_TOKENHARBOR="mimo-v2.5:free"
 DEFAULT_MODEL_COARENA="gpt-6-luna"
 DEFAULT_MODEL_KENARI="beam-1-0:free"
 DEFAULT_MODEL_CROWLLM="qwen-3.8-27b:free"
 DEFAULT_MODEL_LOGFARE="openai/gpt-6-luna"
 DEFAULT_MODEL_GROQ="openai/gpt-oss-120b"
+DEFAULT_MODEL_NVIDIA="nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_MODEL_TRYFLAMA="anthropic/claude-3.5-sonnet"
+DEFAULT_MODEL_APINEX="gpt-4o-mini"
+DEFAULT_MODEL_WANDB="gpt-4o-mini"
 
 provider_label() {
   case "${1:-openrouter}" in
@@ -114,9 +118,17 @@ provider_base_url() {
     crowllm)     printf '%s' "$CROWLLM_BASE_URL" ;;
     logfare)     printf '%s' "$LOGFARE_BASE_URL" ;;
     groq)        printf '%s' "$GROQ_BASE_URL" ;;
+    nvidia)      printf '%s' "$NVIDIA_BASE_URL" ;;
+    tryflama)    printf '%s' "$TRYFLAMA_BASE_URL" ;;
+    apinex)      printf '%s' "$APINEX_BASE_URL" ;;
+    wandb)       printf '%s' "$WANDB_BASE_URL" ;;
+    all-free)    printf '%s' "$OPENROUTER_BASE_URL" ;;  # uses OpenRouter as base
     *)           printf '%s' "$OPENROUTER_BASE_URL" ;;
   esac
 }
+
+# Providers that contribute free models to the "all-free" aggregate
+ALL_FREE_PROVIDERS=(openrouter tokenharbor coarena kenari crowllm logfare groq)
 
 provider_default_model() {
   case "${1:-openrouter}" in
@@ -126,6 +138,11 @@ provider_default_model() {
     crowllm)     printf '%s' "$DEFAULT_MODEL_CROWLLM" ;;
     logfare)     printf '%s' "$DEFAULT_MODEL_LOGFARE" ;;
     groq)        printf '%s' "$DEFAULT_MODEL_GROQ" ;;
+    nvidia)      printf '%s' "$DEFAULT_MODEL_NVIDIA" ;;
+    tryflama)    printf '%s' "$DEFAULT_MODEL_TRYFLAMA" ;;
+    apinex)      printf '%s' "$DEFAULT_MODEL_APINEX" ;;
+    wandb)       printf '%s' "$DEFAULT_MODEL_WANDB" ;;
+    all-free)    printf '%s' "$DEFAULT_MODEL_OPENROUTER" ;;
     *)           printf '%s' "$DEFAULT_MODEL_OPENROUTER" ;;
   esac
 }
@@ -138,6 +155,11 @@ provider_key_var() {
     crowllm)     printf 'CROWLLM_API_KEY' ;;
     logfare)     printf 'LOGFARE_API_KEY' ;;
     groq)        printf 'GROQ_API_KEY' ;;
+    nvidia)      printf 'NVIDIA_API_KEY' ;;
+    tryflama)    printf 'TRYFLAMA_API_KEY' ;;
+    apinex)      printf 'APINEX_API_KEY' ;;
+    wandb)       printf 'WANDB_API_KEY' ;;
+    all-free)    printf 'OPENROUTER_API_KEY' ;;
     *)           printf 'OPENROUTER_API_KEY' ;;
   esac
 }
@@ -150,6 +172,11 @@ provider_keys_url() {
     crowllm)     printf 'https://crowllm.com' ;;
     logfare)     printf 'https://logfare.ai/dashboard' ;;
     groq)        printf 'https://console.groq.com/keys' ;;
+    nvidia)      printf 'https://build.nvidia.com/settings/api-keys' ;;
+    tryflama)    printf 'https://ai.tryflama.com/dashboard/keys' ;;
+    apinex)      printf 'https://apinex.bond/dashboard/keys' ;;
+    wandb)       printf 'https://wandb.ai/settings' ;;
+    all-free)    printf 'https://openrouter.ai/keys' ;;
     *)           printf 'https://openrouter.ai/keys' ;;
   esac
 }
@@ -176,6 +203,19 @@ provider_is_known() {
     [[ "$p" == "$1" ]] && return 0
   done
   return 1
+}
+
+# Provider kind determines wire API and whether a proxy is needed:
+#   native    = serves POST /v1/responses directly (no proxy needed)
+#   proxy     = serves OpenAI Chat Completions; needs Responses->Chat proxy
+#   anthropic = serves Anthropic Messages; needs Responses->Anthropic proxy
+provider_kind() {
+  case "${1:-}" in
+    logfare|tryflama)          printf 'anthropic' ;;
+    nvidia|apinex|wandb)       printf 'proxy' ;;
+    openrouter|tokenharbor|coarena|kenari|crowllm|groq|all-free) printf 'native' ;;
+    *)                         printf 'native' ;;
+  esac
 }
 
 # --- state -------------------------------------------------------------------
@@ -428,36 +468,44 @@ choose_provider() {
     [[ "${names[$i]}" == "$remembered" ]] && default_n=$((i + 1))
   done
 
-  local -a ids=() labels=() tags=()
-  local w_id=6 w_lbl=5 n
+  local -a ids=() labels=() kinds=() tags=()
+  local w_id=6 w_lbl=5 w_kind=6 n
   for i in "${!names[@]}"; do
     ids+=("${names[$i]}")
     labels+=("$(provider_label "${names[$i]}")")
+    kinds+=("$(provider_kind "${names[$i]}")")
     if [[ "$((i + 1))" -eq "$default_n" ]]; then tags+=("(last used)"); else tags+=(""); fi
     n="$(disp_len "${names[$i]}")";  (( n > w_id ))  && w_id=$n
     n="$(disp_len "${labels[$i]}")"; (( n > w_lbl )) && w_lbl=$n
+    n="$(disp_len "${kinds[$i]}")";   (( n > w_kind )) && w_kind=$n
   done
   (( w_id  > 20 )) && w_id=20
   (( w_lbl > 20 )) && w_lbl=20
+  (( w_kind > 8 )) && w_kind=8
 
   local back_n=$(( ${#names[@]} + 1 ))
   local width_n="${#back_n}"
   while :; do
     menu_head "Select a provider" \
-      "each one serves the OpenAI Responses API, which is the only wire Codex speaks"
+      "native = serves Responses API directly; proxy = needs translation proxy"
     for i in "${!ids[@]}"; do
       local n_color="$_c_n" row
-      [[ "$((i + 1))" -eq "$default_n" ]] && n_color="$_c_p"
-      row="$(printf '%s%s%s)%s  %s  %s' \
-        "$(menu_mark "$([[ "$((i + 1))" -eq "$default_n" ]] && echo 1 || echo 0)")" \
+      [[ "$((i + 1))" -eq "$default_n" ]] && n_color="$_c_g"
+      local tail_row
+      if [[ -n "${tags[$i]}" ]]; then
+        tail_row="$_c_d$(menu_cell "${kinds[$i]}" "$w_kind")$_c_x  $_c_g${tags[$i]}$_c_x"
+      else
+        tail_row="$_c_d$(menu_cell "${kinds[$i]}" "$w_kind")$_c_x"
+      fi
+      row="$(printf '%s%s%s)%s  %s  %s  %s' \
         "$n_color" "$(menu_pad "$((i + 1))" "$width_n" r)" "$_c_x" \
-        "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
-        "$(menu_cell "${labels[$i]}" "$w_lbl")")"
-      [[ -n "${tags[$i]}" ]] && row+="  $_c_g${tags[$i]}$_c_x"
+        "$_c_prov_id$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+        "$_c_prov_label$(menu_cell "${labels[$i]}" "$w_lbl")$_c_x" \
+        "$tail_row")"
       printf '%s\n' "$row" >&2
     done
     printf '%s%s%s)%s  %sgo back / quit%s\n' \
-      "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+      "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" "$_c_d" "$_c_x" >&2
     hr
     menu_hint "Enter = ${ids[$((default_n - 1))]}   •   number = choose   •   r = forget remembered picks   •   h = help"
     printf '  select 1-%d [%d]: ' "$back_n" "$default_n" >&2
@@ -470,7 +518,8 @@ choose_provider() {
         printf '\n' >&2
         printf '  %sHow this menu works%s\n' "$_c_h" "$_c_x" >&2
         printf '  %s•%s Every provider here serves POST /v1/responses, the only API Codex speaks.\n' "$_c_n" "$_c_x" >&2
-        printf '  %s•%s Numes and NVIDIA are absent: they answer 404 there. Use zynu-claude for those.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s A %snative%s provider serves Responses directly; a %sproxy%s provider needs a translation proxy.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s Numes and NVIDIA are not routed here: they serve /chat/completions but not /v1/responses, which is the only wire Codex speaks. Use zynu-claude for those.\n' "$_c_n" "$_c_x" >&2
         printf '  %s•%s Each provider keeps its own key, last model and free-only setting.\n' "$_c_n" "$_c_x" >&2
         printf '  %s•%s %sr%s forgets the remembered picks and re-reads every catalogue.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
         printf '  %s•%s %s%d)%s leaves without starting a session.\n' "$_c_n" "$_c_x" "$_c_b" "$back_n" "$_c_x" >&2
@@ -1025,24 +1074,37 @@ draw_model_menu() {
   (( w_id  > 46 )) && w_id=46
   (( w_lbl > 30 )) && w_lbl=30
   (( w_p   > 18 )) && w_p=18
+  (( w_c   > 8 ))  && w_c=8
+
+  local free_count=0
+  for i in "${!prices[@]}"; do
+    [[ "${prices[$i]}" == "free" ]] && free_count=$((free_count + 1))
+  done
+  local summary="${#ids[@]} models"
+  if (( free_count > 0 )); then
+    summary+=", $free_count free"
+  fi
 
   menu_head "Select a model" \
-    "free-only is $(free_only_state) · Enter = last used · u = refetch · f = free-only · b = back"
+    "${BASE_URL#https://}  ·  $summary"
   local i row
   for i in "${!ids[@]}"; do
     local mark=0
     [[ "$((i + 1))" -eq "${default_n:-1}" ]] && mark=1
+    local n_color="$_c_n"
+    local price_color="$_c_model_price"
+    [[ "${prices[$i]}" == "free" ]] && price_color="$_c_g"
+    [[ "$((i + 1))" -eq "${default_n:-1}" ]] && n_color="$_c_g"
     row="$(printf '%s%s%s)%s  %s  %s  %s  %s' \
-      "$(menu_mark "$mark")" "$_c_n" \
-      "$(menu_pad "$((i + 1))" "${#back_n}" r)" "$_c_x" \
-      "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
-      "$(menu_cell "${labels[$i]}" "$w_lbl")" \
-      "$(menu_cell "${ctxs[$i]}" "$w_c" r)" \
-      "$(menu_cell "${prices[$i]}" "$w_p" r)")"
+      "$n_color" "$(menu_pad "$((i + 1))" "${#back_n}" r)" "$_c_x" \
+      "$_c_model_id$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+      "$_c_model_label$(menu_cell "${labels[$i]}" "$w_lbl")$_c_x" \
+      "$price_color$(menu_cell "${prices[$i]}" "$w_p" r)$_c_x" \
+      "$_c_model_ctx$(menu_pad "${ctxs[$i]}" "$w_c" r)$_c_x")"
     printf '%s\n' "$row" >&2
   done
-  printf '%s%s%s)%s  %s-- back --%s\n' \
-    "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "${#back_n}" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+  printf '%s%s%s)%s  %sgo back to provider menu%s\n' \
+    "$_c_n" "$(menu_pad "$back_n" "${#back_n}" r)" "$_c_x" "$_c_d" "$_c_x" >&2
   hr
 }
 
@@ -1199,11 +1261,44 @@ write_model_catalog() {
 
 try_provider() {
   validate_provider
-  fetch_catalog
+  
+  # For proxy/anthropic providers, start the stack first so we can use the proxy
+  # for catalog fetching and route verification
+  local kind
+  kind="$(provider_kind "$PROVIDER")"
+  if [[ "$kind" == "proxy" || "$kind" == "anthropic" ]]; then
+    start_provider_stack || return 1
+    # Use proxy base for subsequent API calls
+    local _orig_base="$BASE_URL"
+    BASE_URL="$PROXY_BASE"
+    fetch_catalog
+    BASE_URL="$_orig_base"
+  else
+    # Native providers: use BASE_URL directly, no proxy stack needed
+    PROXY_BASE="$BASE_URL"
+    fetch_catalog
+  fi
+  
   remember_key
-  verify_route || return 1
+  
+  # Verify route using proxy for proxy/anthropic providers
+  if [[ "$kind" == "proxy" || "$kind" == "anthropic" ]]; then
+    local _orig_base="$BASE_URL"
+    BASE_URL="$PROXY_BASE"
+    verify_route || return 1
+    BASE_URL="$_orig_base"
+  else
+    verify_route || return 1
+  fi
+  
   filter_reachable
   choose_model
+  [[ -n "$MODEL" ]] || return 1
+  # If model selection returned __BACK__, propagate it
+  [[ "$MODEL" == "__BACK__" ]] && return 1
+  choose_effort
+  # If effort selection returned __BACK__, go back to model menu
+  [[ "$MODEL" == "__BACK__" ]] && return 1
   [[ -n "$MODEL" ]]
 }
 
@@ -1239,6 +1334,163 @@ fi
 
 remember_model
 close_tty
+
+# --- effort selection ------------------------------------------------------
+#
+# Codex supports reasoning effort levels. We present a menu with all levels
+# plus an "Ultra Code" toggle that enhances the system prompt with additional
+# reasoning instructions.
+
+EFFORT_LEVELS=(minimal low medium high max ultra)
+EFFORT_LABELS=(
+  "Minimal reasoning — fastest responses"
+  "Low reasoning — quick answers"
+  "Medium reasoning — balanced thinking"
+  "High reasoning — deeper analysis"
+  "Maximum reasoning — exhaustive analysis"
+  "Ultra reasoning — maximum thinking time"
+)
+
+ZYNU_CODEX_EFFORT="${ZYNU_CODEX_EFFORT:-medium}"
+ZYNU_CODEX_ULTRA_CODE="${ZYNU_CODEX_ULTRA_CODE:-0}"
+
+choose_effort() {
+  # Allow env var to skip the menu
+  if [[ -n "${ZYNU_CODEX_EFFORT:-}" && -z "${ZYNU_CODEX_EFFORT_MENU:-}" ]]; then
+    return 0
+  fi
+
+  open_tty || die "no terminal to choose effort on.
+       Set ZYNU_CODEX_EFFORT=<level> to skip the picker."
+
+  local current_effort="$ZYNU_CODEX_EFFORT"
+  local current_ultra="$ZYNU_CODEX_ULTRA_CODE"
+  local default_idx=1
+  for i in "${!EFFORT_LEVELS[@]}"; do
+    [[ "${EFFORT_LEVELS[$i]}" == "$current_effort" ]] && default_idx=$((i + 1))
+  done
+
+  local back_n=$(( ${#EFFORT_LEVELS[@]} + 2 ))  # +1 for ultra toggle, +1 for back
+  local ultra_num=$(( ${#EFFORT_LEVELS[@]} + 1 ))
+  local width_n="${#back_n}"
+
+  local anim_delay=0.008
+
+  while :; do
+    menu_head "Reasoning Effort" "Controls how much the model thinks before answering"
+    
+    # Render effort levels
+    local i
+    for i in "${!EFFORT_LEVELS[@]}"; do
+      local is_default=0
+      [[ "$((i + 1))" -eq "$default_idx" ]] && is_default=1
+      local n_color="$_c_effort_num"
+      [[ "$is_default" == "1" ]] && n_color="$_c_g"
+      local eff_name="${EFFORT_LEVELS[$i]}"
+      local eff_desc="${EFFORT_LABELS[$i]}"
+      printf '  %s%s)%s  %s  %s
+' \
+        "$n_color" "$(menu_pad "$((i + 1))" "$width_n" r)" "$_c_x" \
+        "$_c_effort_name$(menu_cell "$eff_name" 8)$_c_x" \
+        "$_c_effort_desc$(menu_cell "$eff_desc" 40)$_c_x" >&2
+      [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]] && sleep "$anim_delay"
+    done
+
+    # Visual separator line before ultra-code toggle
+    hr
+
+    # Ultra Code toggle row
+    local ultra_label="Ultra Code"
+    local ultra_desc="Enhanced system prompt + all reasoning levels"
+    local ultra_color="$_c_effort_num"
+    [[ "$current_ultra" == "1" ]] && ultra_color="$_c_g"
+    printf '  %s%s)%s  %s  %s
+' \
+      "$ultra_color" "$(menu_pad "$ultra_num" "$width_n" r)" "$_c_x" \
+      "$_c_effort_name$(menu_cell "$ultra_label" 8)$_c_x" \
+      "$_c_effort_desc$(menu_cell "$ultra_desc" 40)$_c_x" >&2
+    [[ -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]] && sleep "$anim_delay"
+
+    # Back option
+    printf '  %s%s%s)%s  %sback%s
+' \
+      "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+    hr
+
+    menu_hint "Enter = ${EFFORT_LEVELS[$((default_idx - 1))]}  ·  1-6 = effort level  ·  u = toggle Ultra Code  ·  b = back"
+    printf '  select 1-%d [%d]: ' "$back_n" "$default_idx" >&2
+    local reply=""
+    IFS= read -r reply <&3 || reply=""
+    reply="$(sanitize "$reply")"
+    [[ -z "$reply" ]] && reply="$default_idx"
+
+    case "$reply" in
+      u|U)
+        if [[ "$current_ultra" == "1" ]]; then
+          current_ultra=0
+        else
+          current_ultra=1
+        fi
+        continue
+        ;;
+      b|B|back)
+        MODEL="__BACK__"
+        return 1
+        ;;
+      [1-6])
+        if (( reply >= 1 && reply <= ${#EFFORT_LEVELS[@]} )); then
+          current_effort="${EFFORT_LEVELS[$((reply - 1))]}"
+          default_idx=$reply
+        else
+          warn "not a choice: $reply"
+        fi
+        continue
+        ;;
+      *)
+        if [[ "$reply" =~ ^[0-9]+$ ]]; then
+          warn "not a choice: $reply"
+        fi
+        continue
+        ;;
+    esac
+    if [[ -n "$reply" && "$reply" != "u" && "$reply" != "U" && "$reply" != "b" && "$reply" != "B" ]]; then
+      if (( reply >= 1 && reply <= ${#EFFORT_LEVELS[@]} )); then
+        current_effort="${EFFORT_LEVELS[$((reply - 1))]}"
+        default_idx=$reply
+        break
+      fi
+    fi
+  done
+
+  ZYNU_CODEX_EFFORT="$current_effort"
+  ZYNU_CODEX_ULTRA_CODE="$current_ultra"
+  export ZYNU_CODEX_EFFORT ZYNU_CODEX_ULTRA_CODE
+  return 0
+}
+
+# Apply Ultra Code enhancements to instructions if enabled
+apply_ultra_code() {
+  [[ "${ZYNU_CODEX_ULTRA_CODE:-0}" == "1" ]] || return 0
+  # Ultra Code adds enhanced reasoning instructions
+  # This modifies the instructions file to include ultra reasoning guidance
+  local ultra_instructions="
+## Ultra Code Mode Enabled
+You are operating in Ultra Code mode. Apply maximum reasoning depth:
+- Think step-by-step through every problem before acting
+- Consider edge cases, error conditions, and alternative approaches
+- Verify your work by reviewing code logic and testing assumptions
+- Prefer explicit, well-documented solutions over clever shortcuts
+- When uncertain, ask clarifying questions rather than guessing
+- Use all available tools to validate your changes
+"
+  # Append to instructions file if it exists
+  if [[ -s "$INSTRUCTIONS_FILE" ]]; then
+    printf '%s\n' "$ultra_instructions" >> "$INSTRUCTIONS_FILE"
+  fi
+}
+
+# Apply Ultra Code enhancements if enabled
+apply_ultra_code
 
 # --- routing -----------------------------------------------------------------
 #

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Zynu-Codex Providers — OpenRouter, TokenHarbor, Coarena, Kenari, Crowllm, Logfare, Groq, NVIDIA, TryFlama, Apinex, WandB, and All Free Models.">
+  <title>Providers — Zynu-Codex</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Zynu<span>.</span>Codex</a>
+      <nav>
+        <ul>
+          <li><a href="/providers.html" class="active">Providers</a></li>
+          <li><a href="/install.html">Install</a></li>
+          <li><a href="/usage.html">Usage</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header">
+      <div class="container">
+        <h1>Providers</h1>
+        <p>Each provider keeps its own key, last model, and free-only setting. Pick from the menu or pin one with its shim.</p>
+      </div>
+    </section>
+
+    <section class="section content">
+      <div class="container">
+        <h2>Native Providers</h2>
+        <p>These serve POST <code>/v1/responses</code> directly. No proxy needed.</p>
+        <div class="table-wrap glass">
+          <table>
+            <thead>
+              <tr><th>Provider</th><th>Key Variable</th><th>Shim</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>OpenRouter</td><td><code>OPENROUTER_API_KEY</code></td><td><code>zynu-openrouter</code></td><td>Largest catalogue, <code>:free</code> ids</td></tr>
+              <tr><td>TokenHarbor</td><td><code>TOKENHARBOR_API_KEY</code></td><td><code>zynu-tokenharbor</code></td><td>Tiny catalogue, <code>:free</code> ids</td></tr>
+              <tr><td>Coarena</td><td><code>COARENA_API_KEY</code></td><td><code>zynu-coarena</code></td><td>Priced catalogue, no free ids</td></tr>
+              <tr><td>Kenari</td><td><code>KENARI_API_KEY</code></td><td><code>zynu-kenari</code></td><td></td></tr>
+              <tr><td>Crowllm</td><td><code>CROWLLM_API_KEY</code></td><td><code>zynu-crowllm</code></td><td></td></tr>
+              <tr><td>Groq</td><td><code>GROQ_API_KEY</code></td><td><code>zynu-groq</code></td><td>Strict schema, fast</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Anthropic Providers</h2>
+        <p>Serve Anthropic Messages API. Require a Responses→Anthropic translation proxy with 429/5xx retry absorption.</p>
+        <div class="table-wrap glass">
+          <table>
+            <thead>
+              <tr><th>Provider</th><th>Key Variable</th><th>Shim</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Logfare</td><td><code>LOGFARE_API_KEY</code></td><td><code>zynu-logfare</code></td><td>Dedicated wrapper on port 4022</td></tr>
+              <tr><td>TryFlama</td><td><code>TRYFLAMA_API_KEY</code></td><td>—</td><td>Dedicated wrapper on port 4014</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Proxy Providers</h2>
+        <p>Serve OpenAI Chat Completions. Require a Responses→Chat Completions translation proxy with 429/5xx retry absorption. Each has its own dedicated wrapper.</p>
+        <div class="table-wrap glass">
+          <table>
+            <thead>
+              <tr><th>Provider</th><th>Key Variable</th><th>Stack</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>NVIDIA</td><td><code>NVIDIA_API_KEY</code></td><td>LiteLLM :4011 → wrapper :4012</td><td>NVIDIA NIM only serves Chat Completions</td></tr>
+              <tr><td>Apinex</td><td><code>APINEX_API_KEY</code></td><td>proxy :4013 → wrapper :4014</td><td>Dedicated proxy + wrapper</td></tr>
+              <tr><td>WandB</td><td><code>WANDB_API_KEY</code></td><td>proxy :4015 → wrapper :4016</td><td>Dedicated proxy + wrapper</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Special: All Free Models</h2>
+        <p>The <code>all-free</code> pseudo-provider aggregates free models from OpenRouter, TokenHarbor, Coarena, Kenari, Crowllm, Logfare, and Groq. Uses OpenRouter key to query each provider and prefixes model IDs with provider name (e.g., <code>openrouter/anthropic/claude-3.5-sonnet:free</code>).</p>
+
+        <h2>Why Numes and NVIDIA Are Absent from Native</h2>
+        <p>Numes and NVIDIA serve <code>/chat/completions</code> and answer <strong>404</code> on <code>/v1/responses</code>, which is the only route Codex will call. Pointing Codex at them fails on the first turn, so they are refused up front with a message to use <code>zynu-claude</code> for those two. A menu entry that cannot work is worse than no entry.</p>
+        <p>NVIDIA is now supported via the LiteLLM proxy stack (see above).</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="copyright">Zynu-Codex — MIT Licensed</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/install.html">Install</a>
+        <a href="/usage.html">Usage</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Zynu-Codex — Run OpenAI Codex against any provider. Same CLI, different backend.">
+  <title>Zynu-Codex</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Zynu<span>.</span>Codex</a>
+      <nav>
+        <ul>
+          <li><a href="/providers.html">Providers</a></li>
+          <li><a href="/install.html">Install</a></li>
+          <li><a href="/usage.html">Usage</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <h1>Codex, pointed at <span>any provider</span></h1>
+        <p>Same flags, same subcommands, same interactive UI as <code>codex</code>. It talks to OpenRouter, TokenHarbor, Coarena, Kenari, Crowllm, Logfare, Groq, NVIDIA, TryFlama, Apinex, and WandB instead of OpenAI.</p>
+        <div class="cta">
+          <a href="/install.html" class="btn btn-primary">Get Started</a>
+          <a href="https://github.com/izynu/Zynu-Codex" class="btn btn-secondary" target="_blank" rel="noopener">View on GitHub</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="features">
+          <div class="feature glass">
+            <h3>No proxy, no daemon</h3>
+            <p>The route is passed as <code>-c</code> overrides on a single invocation. A plain <code>codex</code> in another terminal is untouched. Nothing written to <code>~/.codex/config.toml</code>.</p>
+          </div>
+          <div class="feature glass">
+            <h3>One key per provider</h3>
+            <p>Keys cached in <code>~/.local/share/zynu-codex/</code> (mode 600). Prompt once, reuse forever. Also reads from <code>zynu-claude</code> key cache.</p>
+          </div>
+          <div class="feature glass">
+            <h3>Free models only</h3>
+            <p>Free-only is always on (zim-codex style). Model picker shows only models priced $0 in / $0 out. No toggle, no paid surprise.</p>
+          </div>
+          <div class="feature glass">
+            <h3>Reasoning effort + Ultra Code</h3>
+            <p>Select effort level (minimal → ultra) plus an Ultra Code toggle that enhances the system prompt with additional reasoning instructions.</p>
+          </div>
+          <div class="feature glass">
+            <h3>Per-provider proxy stacks</h3>
+            <p>Each provider has its own isolated proxy/wrapper with 429/5xx retry absorption. No shared or intersecting proxies.</p>
+          </div>
+          <div class="feature glass">
+            <h3>All-free aggregator</h3>
+            <p>The <code>all-free</code> pseudo-provider queries OpenRouter, TokenHarbor, Coarena, Kenari, Crowllm, Logfare, and Groq — returning only free models with provider-prefixed IDs.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" style="background: var(--bg-elevated);">
+      <div class="container">
+        <h2 style="text-align: center; margin-bottom: 32px;">Quick Start</h2>
+        <div class="steps">
+          <div class="step glass">
+            <div class="step-num">1</div>
+            <div class="step-content">
+              <h3>Clone & Install</h3>
+              <p><code>git clone https://github.com/izynu/Zynu-Codex.git && cd Zynu-Codex && ./install.sh</code></p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">2</div>
+            <div class="step-content">
+              <h3>Run</h3>
+              <p><code>zynu-codex</code> — pick a provider, paste your key once, choose a model.</p>
+            </div>
+          </div>
+          <div class="step glass">
+            <div class="step-num">3</div>
+            <div class="step-content">
+              <h3>Pin a provider</h3>
+              <p><code>zynu-openrouter</code>, <code>zynu-groq</code>, etc. Skip the menu entirely.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2 style="text-align: center; margin-bottom: 32px;">Providers at a Glance</h2>
+        <div class="table-wrap glass">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Key Variable</th>
+                <th>Shim</th>
+                <th>Type</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>OpenRouter</td><td><code>OPENROUTER_API_KEY</code></td><td><code>zynu-openrouter</code></td><td><span class="badge badge-native">native</span></td><td>Largest catalogue, <code>:free</code> ids</td></tr>
+              <tr><td>TokenHarbor</td><td><code>TOKENHARBOR_API_KEY</code></td><td><code>zynu-tokenharbor</code></td><td><span class="badge badge-native">native</span></td><td>Tiny catalogue, <code>:free</code> ids</td></tr>
+              <tr><td>Coarena</td><td><code>COARENA_API_KEY</code></td><td><code>zynu-coarena</code></td><td><span class="badge badge-native">native</span></td><td>Priced catalogue, no free ids</td></tr>
+              <tr><td>Kenari</td><td><code>KENARI_API_KEY</code></td><td><code>zynu-kenari</code></td><td><span class="badge badge-native">native</span></td><td></td></tr>
+              <tr><td>Crowllm</td><td><code>CROWLLM_API_KEY</code></td><td><code>zynu-crowllm</code></td><td><span class="badge badge-native">native</span></td><td></td></tr>
+              <tr><td>Logfare</td><td><code>LOGFARE_API_KEY</code></td><td><code>zynu-logfare</code></td><td><span class="badge badge-anthropic">anthropic</span></td><td>Anthropic Messages → Responses proxy</td></tr>
+              <tr><td>Groq</td><td><code>GROQ_API_KEY</code></td><td><code>zynu-groq</code></td><td><span class="badge badge-native">native</span></td><td>Strict schema, fast</td></tr>
+              <tr><td>NVIDIA</td><td><code>NVIDIA_API_KEY</code></td><td>—</td><td><span class="badge badge-proxy">proxy</span></td><td>LiteLLM + wrapper (ports 4011/4012)</td></tr>
+              <tr><td>TryFlama</td><td><code>TRYFLAMA_API_KEY</code></td><td>—</td><td><span class="badge badge-anthropic">anthropic</span></td><td>Anthropic Messages → Responses proxy + wrapper</td></tr>
+              <tr><td>Apinex</td><td><code>APINEX_API_KEY</code></td><td>—</td><td><span class="badge badge-proxy">proxy</span></td><td>Chat Completions → Responses proxy + wrapper</td></tr>
+              <tr><td>WandB</td><td><code>WANDB_API_KEY</code></td><td>—</td><td><span class="badge badge-proxy">proxy</span></td><td>Chat Completions → Responses proxy + wrapper</td></tr>
+              <tr><td>All Free</td><td><code>OPENROUTER_API_KEY</code></td><td>—</td><td><span class="badge badge-native">native</span></td><td>Aggregates free models from all providers</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="copyright">Zynu-Codex — MIT Licensed</div>
+      <div class="footer-links">
+        <a href="/providers.html">Providers</a>
+        <a href="/install.html">Install</a>
+        <a href="/usage.html">Usage</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/main.js"></script>
+</body>
+</html>

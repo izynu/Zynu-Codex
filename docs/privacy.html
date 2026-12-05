@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Zynu-Codex Privacy Policy">
+  <title>Privacy Policy — Zynu-Codex</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a href="/" class="logo">Zynu<span>.</span>Codex</a>
+      <nav>
+        <ul>
+          <li><a href="/providers.html">Providers</a></li>
+          <li><a href="/install.html">Install</a></li>
+          <li><a href="/usage.html">Usage</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header">
+      <div class="container">
+        <h1>Privacy Policy</h1>
+        <p>Last updated: December 2026</p>
+      </div>
+    </section>
+
+    <section class="section content legal">
+      <div class="container">
+        <p>Zynu-Codex is a local command-line tool. It does not collect, transmit, or store any personal data, usage analytics, or telemetry.</p>
+
+        <h2>Data Stored Locally</h2>
+        <p>The following data is stored exclusively on your machine:</p>
+        <ul>
+          <li><strong>API keys</strong> — cached per provider in <code>~/.local/share/zynu-codex/&lt;provider&gt;.key</code> (mode 600). Keys are never transmitted outside of API requests you initiate.</li>
+          <li><strong>Provider preference</strong> — last selected provider in <code>~/.local/share/zynu-codex/provider</code>.</li>
+          <li><strong>Model preference</strong> — last selected model in <code>~/.local/share/zynu-codex/last-model</code>.</li>
+          <li><strong>Free-only setting</strong> — in <code>~/.local/share/zynu-codex/free-only</code>.</li>
+          <li><strong>Model catalogs</strong> — generated JSON catalogs in <code>~/.local/share/zynu-codex/catalog-&lt;provider&gt;.json</code>.</li>
+          <li><strong>Reachability cache</strong> — per-model probe results cached for 24 hours.</li>
+        </ul>
+
+        <h2>Network Requests</h2>
+        <p>Zynu-Codex makes network requests only to:</p>
+        <ul>
+          <li>The selected provider's API (for <code>/models</code> catalogue and <code>/responses</code> turns)</li>
+          <li>Local proxy/wrapper processes started by the wrapper (on 127.0.0.1)</li>
+          <li>GitHub (only when running <code>./update.sh</code> or the background self-updater)</li>
+        </ul>
+        <p>No requests are made to Zynu infrastructure. No analytics, no tracking, no telemetry.</p>
+
+        <h2>Third-Party Providers</h2>
+        <p>When you use Zynu-Codex, your API requests go to the provider you selected (OpenRouter, Groq, etc.). Their privacy policies apply to data you send them. Zynu-Codex does not add, modify, or log request/response bodies.</p>
+
+        <h2>No Auto-Updates Without Consent</h2>
+        <p>The background self-updater runs once an hour and only fast-forwards the git checkout. It refuses dirty or diverged checkouts. You can disable it with <code>ZYNU_CODEX_NO_UPDATE=1</code>.</p>
+
+        <h2>Open Source</h2>
+        <p>Zynu-Codex is open source (MIT licensed). You can audit the code at <a href="https://github.com/izynu/Zynu-Codex">github.com/izynu/Zynu-Codex</a>.</p>
+
+        <h2>Contact</h2>
+        <p>Questions: <a href="https://github.com/izynu/Zynu-Codex/issues">GitHub Issues</a></p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="copyright">Zynu-Codex — MIT Licensed</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/providers.html">Providers</a>
+        <a href="/install.html">Install</a>
+        <a href="/usage.html">Usage</a>
+        <a href="/terms.html">Terms</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/main.js"></script>
+</body>
+</html>
