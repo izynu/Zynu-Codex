@@ -257,9 +257,30 @@ if [[ -t 1 && -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
   _c_y=$'\033[38;5;222m'
   _c_r=$'\033[38;5;203m'
   _c_x=$'\033[0m'
+  
+  # Menu-specific color themes (zim-codex style with distinct themes)
+  # Provider menu: Blue theme
+  _c_prov_num=$'\033[38;5;75m'      # blue numbers
+  _c_prov_id=$'\033[38;5;141m'      # violet provider ids
+  _c_prov_label=$'\033[38;5;255m'   # white labels
+  
+  # Model menu: Magenta theme  
+  _c_model_num=$'\033[38;5;212m'    # pink numbers
+  _c_model_id=$'\033[38;5;141m'     # violet model ids
+  _c_model_label=$'\033[38;5;255m'  # white labels
+  _c_model_price=$'\033[38;5;222m'  # yellow prices
+  _c_model_ctx=$'\033[38;5;244m'    # dim context
+  
+  # Effort menu: Orange/Yellow theme
+  _c_effort_num=$'\033[38;5;222m'   # yellow numbers
+  _c_effort_name=$'\033[38;5;141m'  # violet effort names
+  _c_effort_desc=$'\033[38;5;255m'  # white descriptions
 else
   _c_b=""; _c_d=""; _c_h=""; _c_p=""; _c_v=""
   _c_n=""; _c_g=""; _c_y=""; _c_r=""; _c_x=""
+  _c_prov_num=""; _c_prov_id=""; _c_prov_label=""
+  _c_model_num=""; _c_model_id=""; _c_model_label=""; _c_model_price=""; _c_model_ctx=""
+  _c_effort_num=""; _c_effort_name=""; _c_effort_desc=""
 fi
 
 # All diagnostics go to stderr: `zynu-codex exec "x" --json 2>/dev/null | jq`
