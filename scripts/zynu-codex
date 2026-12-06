@@ -60,7 +60,7 @@ _self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
 # Codex only speaks the Responses API, so "which providers work here" is a
 # question about that one route. Every provider below answered a real
 # POST /v1/responses request (401 with a bogus key, not 404), measured
-# 2026-12-05. Numes and NVIDIA serve /chat/completions only and answer 404 on
+# 2026-12-05. Numes serves /chat/completions only and answers 404 on
 # /responses, so they are deliberately absent: a menu entry that fails on the
 # first turn is worse than no menu entry. Use zynu-claude for those two.
 #
@@ -75,7 +75,7 @@ _self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
 # The Responses *route* existing is not the same as a model driving Codex. A
 # model has to emit Responses-format tool calls (function_call items) or the
 # session can talk but not act. That is what ZYNU_CODEX_REACHABLE probes.
-PROVIDERS_ALL=(openrouter tokenharbor coarena kenari crowllm logfare groq tryflama apinex wandb all-free)
+PROVIDERS_ALL=(openrouter tokenharbor coarena kenari crowllm logfare groq nvidia tryflama apinex wandb all-free)
 
 OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
 TOKENHARBOR_BASE_URL="https://tokenharbor.ai/v1"
@@ -84,6 +84,10 @@ KENARI_BASE_URL="https://kenari.id/v1"
 CROWLLM_BASE_URL="https://crowllm.com/v1"
 LOGFARE_BASE_URL="https://logfare.ai/v1"
 GROQ_BASE_URL="https://api.groq.com/openai/v1"
+NVIDIA_BASE_URL="https://integrate.api.nvidia.com/v1"
+TRYFLAMA_BASE_URL="https://ai.tryflama.com"
+APINEX_BASE_URL="https://api.apinex.bond"
+WANDB_BASE_URL="https://api.inference.wandb.ai/v1"
 
 DEFAULT_MODEL_OPENROUTER="anthropic/inclusionai/ling-3.2-flash:free"
 DEFAULT_MODEL_TOKENHARBOR="mimo-v2.5:free"
@@ -106,6 +110,11 @@ provider_label() {
     crowllm)     printf 'Crowllm' ;;
     logfare)     printf 'Logfare' ;;
     groq)        printf 'Groq' ;;
+    nvidia)      printf 'NVIDIA' ;;
+    tryflama)    printf 'TryFlama' ;;
+    apinex)      printf 'Apinex' ;;
+    wandb)       printf 'W&B' ;;
+    all-free)    printf 'All Free Models' ;;
     *)           printf '%s' "$1" ;;
   esac
 }
@@ -449,9 +458,9 @@ choose_provider() {
     if ! provider_is_known "$PROVIDER"; then
       die "unknown ZYNU_CODEX_PROVIDER: $PROVIDER.
        Known providers: ${PROVIDERS_ALL[*]}
-       Numes and NVIDIA are not routed here: they serve /chat/completions but
+       Numes is not routed here: it serves /chat/completions but
        not /v1/responses, which is the only wire Codex speaks. Use zynu-claude
-       for those."
+       for it."
     fi
     return 0
   fi
@@ -1073,6 +1082,330 @@ rebuild_rows() {
   fi
 }
 
+# --- provider stack (proxies/wrappers) ---------------------------------------
+#
+# For providers that don't natively speak the Responses API, we start a local
+# translation proxy and point Codex at it. The proxy handles the wire translation
+# and retries on 429/5xx.
+#
+#   proxy     = Responses->Chat Completions proxy (nvidia, apinex, wandb)
+#   anthropic = Responses->Anthropic Messages proxy (logfare, tryflama)
+#   native    = no proxy needed (openrouter, tokenharbor, coarena, kenari, crowllm, groq, all-free)
+
+PROXY_BASE=""
+_proxy_pid=""
+
+cleanup_proxy() {
+  if [[ -n "$_proxy_pid" ]]; then
+    kill "$_proxy_pid" 2>/dev/null || true
+    wait "$_proxy_pid" 2>/dev/null || true
+    _proxy_pid=""
+  fi
+}
+trap cleanup_proxy EXIT
+
+start_provider_stack() {
+  case "$PROVIDER" in
+    nvidia)
+      start_nvidia_stack
+      ;;
+    apinex)
+      start_apinex_stack
+      ;;
+    wandb)
+      start_wandb_stack
+      ;;
+    logfare|tryflama)
+      start_anthropic_proxy
+      ;;
+    *)
+      # Native providers
+      PROXY_BASE="$BASE_URL"
+      return 0
+      ;;
+  esac
+}
+
+# NVIDIA needs LiteLLM + wrapper for model name mapping
+start_nvidia_stack() {
+  # Check if LiteLLM is available
+  if ! command -v litellm >/dev/null 2>&1; then
+    die "litellm not found on PATH. Install with: pip install litellm"
+  fi
+
+  local litellm_port="${NVIDIA_LITELLM_PORT:-4011}"
+  local wrapper_port="${NVIDIA_WRAPPER_PORT:-4012}"
+  local litellm_config="$_self_dir/proxies/litellm-config-nvidia.yaml"
+  local litellm_env="$_self_dir/proxies/nvidia-source"
+
+  [[ -f "$litellm_config" ]] || die "NVIDIA LiteLLM config missing: $litellm_config"
+  [[ -f "$litellm_env" ]] || die "NVIDIA env file missing: $litellm_env"
+
+  # Start LiteLLM if not already running
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$litellm_port/health/liveliness" >/dev/null 2>&1; then
+    mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+    chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+
+    # Export NVIDIA API key for LiteLLM model configs
+    export NVIDIA_API_KEY="$API_KEY"
+    export ANTHROPIC_AUTH_TOKEN="$API_KEY"
+    
+    # Source NVIDIA env (sets ANTHROPIC_BASE_URL, ANTHROPIC_MODEL, etc.)
+    set -a
+    . "$litellm_env"
+    set +a
+
+    : >"$STATE_DIR/litellm-nvidia.log"
+    nohup litellm --config "$litellm_config" --port "$litellm_port"       >>"$STATE_DIR/litellm-nvidia.log" 2>&1 </dev/null &
+    local litellm_pid=$!
+
+    # Wait for LiteLLM
+    local i
+    for ((i = 0; i < 60; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$litellm_port/health/liveliness" >/dev/null 2>&1; then
+        break
+      fi
+      if ! kill -0 "$litellm_pid" 2>/dev/null; then
+        die "LiteLLM exited while starting; log: $STATE_DIR/litellm-nvidia.log"
+      fi
+      sleep 0.5
+    done
+    curl -sS --max-time 1 "http://127.0.0.1:$litellm_port/health/liveliness" >/dev/null 2>&1       || die "LiteLLM did not become healthy on :$litellm_port"
+    info "LiteLLM healthy on :$litellm_port"
+  else
+    info "LiteLLM already healthy on :$litellm_port"
+  fi
+
+  # Start NVIDIA wrapper (429-absorbing proxy)
+  local wrapper_bin="$_self_dir/proxies/nvidia-proxy-wrapper.py"
+  [[ -f "$wrapper_bin" ]] || die "NVIDIA wrapper missing: $wrapper_bin"
+
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+    export NVIDIA_PROXY_PORT="$wrapper_port"
+    export NVIDIA_PROXY_UPSTREAM="http://127.0.0.1:$litellm_port"
+    export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-$API_KEY}"
+
+    nohup python3 "$wrapper_bin"       >>"$STATE_DIR/wrapper-nvidia.log" 2>&1 </dev/null &
+    local wrapper_pid=$!
+
+    # Wait for wrapper
+    local i
+    for ((i = 0; i < 50; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+        PROXY_BASE="http://127.0.0.1:$wrapper_port"
+        info "NVIDIA stack started (LiteLLM:$litellm_port, wrapper:$wrapper_port)"
+        return 0
+      fi
+      if ! kill -0 "$wrapper_pid" 2>/dev/null; then
+        die "NVIDIA wrapper exited; log: $STATE_DIR/wrapper-nvidia.log"
+      fi
+      sleep 0.1
+    done
+    die "NVIDIA wrapper did not become healthy on :$wrapper_port"
+  else
+    PROXY_BASE="http://127.0.0.1:$wrapper_port"
+    info "NVIDIA stack already running on :$wrapper_port"
+    return 0
+  fi
+}
+
+# Apinex: Responses->Chat Completions proxy + wrapper (429-absorbing)
+start_apinex_stack() {
+  # Check if the apinex proxy is available
+  local proxy_bin="$_self_dir/proxies/apinex-proxy.py"
+  [[ -f "$proxy_bin" ]] || die "Apinex proxy missing: $proxy_bin. Re-run install.sh."
+  local wrapper_bin="$_self_dir/proxies/apinex-proxy-wrapper.py"
+  [[ -f "$wrapper_bin" ]] || die "Apinex wrapper missing: $wrapper_bin. Re-run install.sh."
+
+  local proxy_port="${APINEX_PROXY_PORT:-4013}"
+  local wrapper_port="${APINEX_WRAPPER_PORT:-4014}"
+
+  # Start Apinex proxy if not already running
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1; then
+    mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+    chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+
+    export APINEX_PROXY_PORT="$proxy_port"
+    export APINEX_PROXY_UPSTREAM="$BASE_URL"
+    export APINEX_PROXY_KEY_VAR="APINEX_API_KEY"
+
+    : >"$STATE_DIR/proxy-apinex.log"
+    nohup python3 "$proxy_bin" --port "$proxy_port" --upstream "$BASE_URL"       --key-var "APINEX_API_KEY"       >>"$STATE_DIR/proxy-apinex.log" 2>&1 </dev/null &
+    local proxy_pid=$!
+
+    # Wait for proxy
+    local i
+    for ((i = 0; i < 30; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1; then
+        break
+      fi
+      if ! kill -0 "$proxy_pid" 2>/dev/null; then
+        die "Apinex proxy exited; log: $STATE_DIR/proxy-apinex.log"
+      fi
+      sleep 0.1
+    done
+    curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1       || die "Apinex proxy did not become healthy on :$proxy_port"
+    info "Apinex proxy healthy on :$proxy_port"
+  else
+    info "Apinex proxy already healthy on :$proxy_port"
+  fi
+
+  # Start Apinex wrapper (429-absorbing proxy)
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+    export APINEX_PROXY_PORT="$wrapper_port"
+    export APINEX_PROXY_UPSTREAM="http://127.0.0.1:$proxy_port"
+    export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-$API_KEY}"
+
+    nohup python3 "$wrapper_bin"       >>"$STATE_DIR/wrapper-apinex.log" 2>&1 </dev/null &
+    local wrapper_pid=$!
+
+    # Wait for wrapper
+    local i
+    for ((i = 0; i < 50; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+        PROXY_BASE="http://127.0.0.1:$wrapper_port"
+        info "Apinex stack started (proxy:$proxy_port, wrapper:$wrapper_port)"
+        return 0
+      fi
+      if ! kill -0 "$wrapper_pid" 2>/dev/null; then
+        die "Apinex wrapper exited; log: $STATE_DIR/wrapper-apinex.log"
+      fi
+      sleep 0.1
+    done
+    die "Apinex wrapper did not become healthy on :$wrapper_port"
+  else
+    PROXY_BASE="http://127.0.0.1:$wrapper_port"
+    info "Apinex stack already running on :$wrapper_port"
+    return 0
+  fi
+}
+
+# WandB: Responses->Chat Completions proxy + wrapper (429-absorbing)
+start_wandb_stack() {
+  # Check if the wandb proxy is available
+  local proxy_bin="$_self_dir/proxies/wandb-proxy.py"
+  [[ -f "$proxy_bin" ]] || die "WandB proxy missing: $proxy_bin. Re-run install.sh."
+  local wrapper_bin="$_self_dir/proxies/wandb-proxy-wrapper.py"
+  [[ -f "$wrapper_bin" ]] || die "WandB wrapper missing: $wrapper_bin. Re-run install.sh."
+
+  local proxy_port="${WANDB_PROXY_PORT:-4015}"
+  local wrapper_port="${WANDB_WRAPPER_PORT:-4016}"
+
+  # Start WandB proxy if not already running
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1; then
+    mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+    chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+
+    export WANDB_PROXY_PORT="$proxy_port"
+    export WANDB_PROXY_UPSTREAM="$BASE_URL"
+    export WANDB_PROXY_KEY_VAR="WANDB_API_KEY"
+
+    : >"$STATE_DIR/proxy-wandb.log"
+    nohup python3 "$proxy_bin" --port "$proxy_port" --upstream "$BASE_URL"       --key-var "WANDB_API_KEY"       >>"$STATE_DIR/proxy-wandb.log" 2>&1 </dev/null &
+    local proxy_pid=$!
+
+    # Wait for proxy
+    local i
+    for ((i = 0; i < 30; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1; then
+        break
+      fi
+      if ! kill -0 "$proxy_pid" 2>/dev/null; then
+        die "WandB proxy exited; log: $STATE_DIR/proxy-wandb.log"
+      fi
+      sleep 0.1
+    done
+    curl -sS --max-time 1 "http://127.0.0.1:$proxy_port/health/liveliness" >/dev/null 2>&1       || die "WandB proxy did not become healthy on :$proxy_port"
+    info "WandB proxy healthy on :$proxy_port"
+  else
+    info "WandB proxy already healthy on :$proxy_port"
+  fi
+
+  # Start WandB wrapper (429-absorbing proxy)
+  if ! curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+    export WANDB_PROXY_PORT="$wrapper_port"
+    export WANDB_PROXY_UPSTREAM="http://127.0.0.1:$proxy_port"
+    export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-$API_KEY}"
+
+    nohup python3 "$wrapper_bin"       >>"$STATE_DIR/wrapper-wandb.log" 2>&1 </dev/null &
+    local wrapper_pid=$!
+
+    # Wait for wrapper
+    local i
+    for ((i = 0; i < 50; i++)); do
+      if curl -sS --max-time 1 "http://127.0.0.1:$wrapper_port/health/liveliness" >/dev/null 2>&1; then
+        PROXY_BASE="http://127.0.0.1:$wrapper_port"
+        info "WandB stack started (proxy:$proxy_port, wrapper:$wrapper_port)"
+        return 0
+      fi
+      if ! kill -0 "$wrapper_pid" 2>/dev/null; then
+        die "WandB wrapper exited; log: $STATE_DIR/wrapper-wandb.log"
+      fi
+      sleep 0.1
+    done
+    die "WandB wrapper did not become healthy on :$wrapper_port"
+  else
+    PROXY_BASE="http://127.0.0.1:$wrapper_port"
+    info "WandB stack already running on :$wrapper_port"
+    return 0
+  fi
+}
+
+# Responses -> Anthropic Messages translation proxy
+# Used by: logfare, tryflama
+start_anthropic_proxy() {
+  local kind
+  case "$PROVIDER" in
+    logfare)
+      local wrapper_bin="$_self_dir/proxies/logfare-proxy-wrapper.py"
+      local port="${LOGFAR_WRAPPER_PORT:-4022}"
+      local upstream="https://logfare.ai"
+      ;;
+    tryflama)
+      local wrapper_bin="$_self_dir/proxies/tryflama-proxy-wrapper.py"
+      local port="${TRYFLAMA_WRAPPER_PORT:-4014}"
+      local upstream="https://ai.tryflama.com"
+      ;;
+    *)
+      die "Unknown anthropic provider: $PROVIDER"
+      ;;
+  esac
+
+  [[ -f "$wrapper_bin" ]] || die "Wrapper missing: $wrapper_bin. Re-run install.sh."
+
+  if [[ -n "$PROXY_BASE" ]]; then
+    return 0
+  fi
+
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+
+  # The wrapper reads its own port from env
+  export LOGFAR_WRAPPER_PORT="$port"
+  export TRYFLAMA_WRAPPER_PORT="$port"
+  export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-$API_KEY}"
+
+  : >"$STATE_DIR/wrapper-$PROVIDER.log"
+  nohup python3 "$wrapper_bin"     >>"$STATE_DIR/wrapper-$PROVIDER.log" 2>&1 </dev/null &
+  local wrapper_pid=$!
+
+  # Wait for wrapper
+  local i
+  for ((i = 0; i < 50; i++)); do
+    if curl -sS --max-time 1 "http://127.0.0.1:$port/health/liveliness" >/dev/null 2>&1; then
+      PROXY_BASE="http://127.0.0.1:$port"
+      info "$(provider_label "$PROVIDER") wrapper started on :$port"
+      return 0
+    fi
+    if ! kill -0 "$wrapper_pid" 2>/dev/null; then
+      die "$(provider_label "$PROVIDER") wrapper exited; log: $STATE_DIR/wrapper-$PROVIDER.log"
+    fi
+    sleep 0.1
+  done
+  die "$(provider_label "$PROVIDER") wrapper did not become healthy on :$port"
+}
+
+# --- the model picker --------------------------------------------------------
 draw_model_menu() {
   local -a ids=() labels=() prices=() ctxs=()
   local id label ctx prompt completion

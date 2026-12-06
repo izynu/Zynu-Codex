@@ -162,12 +162,14 @@ out="$("$WRAPPER" --version 2>&1 </dev/null)"
 export ZYNU_CODEX_PROVIDER=numes
 out="$("$WRAPPER" 2>&1 </dev/null)"; st=$?
 assert_eq "numes is refused with status 2" "2" "$st"
-assert_contains "numes refusal names the reason" "Numes and NVIDIA are not routed here" "$out"
+assert_contains "numes refusal names the reason" "Numes is not routed here" "$out"
 unset ZYNU_CODEX_PROVIDER
 
 export ZYNU_CODEX_PROVIDER=nvidia
 out="$("$WRAPPER" 2>&1 </dev/null)"
-assert_contains "nvidia is refused" "not routed here" "$out"
+# NVIDIA now works with LiteLLM proxy stack; it tries to start the stack
+# In test environment litellm is not installed, so it fails with that message
+assert_contains "nvidia starts stack" "litellm not found on PATH" "$out"
 unset ZYNU_CODEX_PROVIDER
 
 export ZYNU_CODEX_PROVIDER=bogus

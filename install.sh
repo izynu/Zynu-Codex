@@ -376,6 +376,6 @@ say "zynu-codex routes to any of: ${ZYNU_CODEX_PROVIDERS:-openrouter tokenharbor
 dim "  Run zynu-codex and pick a provider; it asks for that provider's key once"
 dim "  and remembers it in $STATE_DIR (mode 600)."
 dim "  Pin one with its shim: $(cd "$SRC_DIR/scripts/entrypoints" 2>/dev/null && ls zynu-* 2>/dev/null | tr '\n' ' ')"
-dim "  Numes and NVIDIA are not routed here; use zynu-claude for those."
+dim "  Numes is not routed here; NVIDIA works via LiteLLM; use zynu-claude for those."
 dim ""
 dim "  Skills are opt-in: ./install.sh --skills-from ~/Tools/Zynu-Claude/skills"
